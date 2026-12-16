@@ -118,5 +118,5 @@
 - 版面 x1/x2/x3: 顶栏按钮循环切换 / 双指缩放 / 设置里分段按钮; ListView 每行 N 个 Cell (无 AndroidX/RecyclerView), 生成中的位置显示脉动骨架。
 - 点赞: 心形按钮或双击图片; 单击打开全屏查看器 (Like/Save/Close)。**喜好学习** (`Taste.java`): 每次 like 给该图的每个属性值 +1 (旧分数衰减 3%), 之后每字段按 exp(0.9*score) 采样, 25% 纯探索; 可选局部字段是否出现按"被赞图里出现的频率"调整; 持久化在 SharedPreferences("taste"), 设置里有开关和"Clear learned preferences", 并显示 Favourites。
 - 下载镜像 (`Mirrors.java`): gh-proxy 系前缀列表 + direct; 测速 = 对真实模型文件 Range 取前 384KB, 记录 KB/s (失败=0, 之后跳过); 模式 auto(最快, 失败自动换下一个) / direct / 指定; 首次下载若没测过会先自动测速。设置里 "Test speed"。沙箱(海外)实测: gh-proxy.com / gh-proxy.org 可用, ghproxy.net 很慢, 其余多数连不上 (国内网络结果会不同, 所以 App 里实测)。
-- **签名**: 本沙箱新生成了 debug keystore (~/.animit-debug.keystore), 与 v0.1.0 的不同 => 装过 v0.1.0 的需先卸载。keystore 已备份到 Mac `~/project/animit/animit-debug.keystore` (不入库), 以后构建请取回同一把。
+- **签名**: 本沙箱新生成了 debug keystore (~/.animit-debug.keystore), 与 v0.1.0 的不同 => 装过 v0.1.0 的需先卸载。keystore 已备份到 dev `~/qnnproject/work/animit/app_backup/animit-debug.keystore` (Mac 离线时备份在 dev; 不入库), 以后构建请取回同一把。
 - 没有真 Android 设备/模拟器可跑 UI, UI 只做过编译 + apksigner 校验; 请用户反馈 (先看 `adb logcat -s animit AndroidRuntime`)。
