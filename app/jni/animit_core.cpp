@@ -1,0 +1,320 @@
+// animit_core.cpp -- derived from tools/dit_run.cpp (QNN 2.53, HTP V75 context binary, fp16 inside / fp32 at the boundary).
+#include "animit_core.h"
+
+#include <dlfcn.h>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include "QnnInterface.h"
+#include "System/QnnSystemInterface.h"
+#include "HTP/QnnHtpDevice.h"
+#include "HTP/QnnHtpPerfInfrastructure.h"
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define ALOG(...) __android_log_print(ANDROID_LOG_INFO, "animit", __VA_ARGS__)
+#else
+#define ALOG(...) do { fprintf(stderr, "[animit] "); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
+#endif
+
+namespace animit {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+[[noreturn]] void fail(const char* fmt, ...) {
+  char buf[512]; va_list a; va_start(a, fmt); vsnprintf(buf, sizeof buf, fmt, a); va_end(a);
+  throw std::runtime_error(buf);
+}
+
+void logCb(const char* fmt, QnnLog_Level_t lvl, uint64_t, va_list args) {
+  char buf[512]; vsnprintf(buf, sizeof buf, fmt, args); ALOG("[qnn:%d] %s", (int)lvl, buf);
+}
+
+// ---- tensors -------------------------------------------------------------------------------------------------------
+uint32_t* tDims(Qnn_Tensor_t& t) { return t.version == QNN_TENSOR_VERSION_2 ? t.v2.dimensions : t.v1.dimensions; }
+uint32_t tRank(Qnn_Tensor_t& t) { return t.version == QNN_TENSOR_VERSION_2 ? t.v2.rank : t.v1.rank; }
+Qnn_DataType_t tType(Qnn_Tensor_t& t) { return t.version == QNN_TENSOR_VERSION_2 ? t.v2.dataType : t.v1.dataType; }
+const char* tName(Qnn_Tensor_t& t) { return t.version == QNN_TENSOR_VERSION_2 ? t.v2.name : t.v1.name; }
+void tSetBuf(Qnn_Tensor_t& t, void* p, uint32_t n) {
+  if (t.version == QNN_TENSOR_VERSION_2) { t.v2.memType = QNN_TENSORMEMTYPE_RAW; t.v2.clientBuf.data = p; t.v2.clientBuf.dataSize = n; }
+  else { t.v1.memType = QNN_TENSORMEMTYPE_RAW; t.v1.clientBuf.data = p; t.v1.clientBuf.dataSize = n; }
+}
+size_t elemSize(Qnn_DataType_t t) {
+  switch (t) { case QNN_DATATYPE_FLOAT_32: return 4; case QNN_DATATYPE_FLOAT_16: return 2; default: fail("unsupported QNN datatype %d", (int)t); }
+}
+
+struct TensorIO {
+  std::string name; Qnn_Tensor_t t{}; size_t n = 0; Qnn_DataType_t dt{}; std::vector<uint32_t> dims;
+  std::vector<uint8_t> buf;     // device-side representation (fp32 or fp16)
+  std::vector<float> host;      // fp32 view
+  void init(Qnn_Tensor_t src) {
+    t = src; name = tName(src); dt = tType(src); n = 1;
+    for (uint32_t i = 0; i < tRank(src); i++) n *= tDims(src)[i];
+    // deep-copy everything the tensor points to: the binary-info handle is freed after loading
+    for (uint32_t i = 0; i < tRank(src); i++) dims.push_back(tDims(src)[i]);
+    if (t.version == QNN_TENSOR_VERSION_2) { t.v2.name = name.c_str(); t.v2.dimensions = dims.data(); t.v2.isDynamicDimensions = nullptr; }
+    else { t.v1.name = name.c_str(); t.v1.dimensions = dims.data(); }
+    buf.assign(n * elemSize(dt), 0); host.assign(n, 0.f);
+    tSetBuf(t, buf.data(), (uint32_t)buf.size());
+  }
+  void toDevice() {
+    if (dt == QNN_DATATYPE_FLOAT_32) memcpy(buf.data(), host.data(), n * 4);
+    else { auto* p = (_Float16*)buf.data(); for (size_t i = 0; i < n; i++) p[i] = (_Float16)host[i]; }
+  }
+  void fromDevice() {
+    if (dt == QNN_DATATYPE_FLOAT_32) memcpy(host.data(), buf.data(), n * 4);
+    else { auto* p = (_Float16*)buf.data(); for (size_t i = 0; i < n; i++) host[i] = (float)p[i]; }
+  }
+};
+
+std::vector<float> readFloats(const std::string& path, size_t n) {
+  FILE* f = fopen(path.c_str(), "rb"); if (!f) fail("cannot open %s", path.c_str());
+  std::vector<float> v(n);
+  size_t got = fread(v.data(), 4, n, f); fclose(f);
+  if (got != n) fail("%s: expected %zu floats, got %zu", path.c_str(), n, got);
+  return v;
+}
+
+// ---- conditioning (host fp32), identical to tools/dit_run.cpp ------------------------------------------------------
+constexpr int CD = 640, TD = 256, GD = kGlobalFields * kGlobalPad;
+inline float siluf(float x) { return x / (1.0f + expf(-x)); }
+void timeFeatures(float v, float* out) {
+  const int half = TD / 2;
+  for (int i = 0; i < half; i++) { float ang = (v * 1000.0f) * powf(10000.0f, -(float)i / (float)half); out[i] = cosf(ang); out[half + i] = sinf(ang); }
+}
+void linearF(const float* W, const float* b, const float* x, int in, int out, float* y) {
+  for (int o = 0; o < out; o++) { const float* w = W + (size_t)o * in; float s = b ? b[o] : 0.f; for (int i = 0; i < in; i++) s += w[i] * x[i]; y[o] = s; }
+}
+void mlp2(const float* p, const float* feat, float* out) {
+  std::vector<float> h(CD);
+  const float* W0 = p; const float* b0 = W0 + (size_t)CD * TD; const float* W1 = b0 + CD; const float* b1 = W1 + (size_t)CD * CD;
+  linearF(W0, b0, feat, TD, CD, h.data()); for (auto& v : h) v = siluf(v);
+  linearF(W1, b1, h.data(), CD, CD, out);
+}
+// global projection does not depend on the step: computed once per image
+void globalProj(const std::vector<float>& P, const float* gOne, float* g) {
+  size_t mlp = (size_t)CD * TD + CD + (size_t)CD * CD + CD;
+  linearF(P.data() + 2 * mlp, nullptr, gOne, GD, CD, g);
+}
+void computeCond(const std::vector<float>& P, float t, float dt, const float* g, float* cond) {
+  std::vector<float> tf(TD), sf(TD), a(CD), b(CD);
+  timeFeatures(t, tf.data()); timeFeatures(dt, sf.data());
+  size_t mlp = (size_t)CD * TD + CD + (size_t)CD * CD + CD;
+  mlp2(P.data(), tf.data(), a.data()); mlp2(P.data() + mlp, sf.data(), b.data());
+  for (int i = 0; i < CD; i++) cond[i] = siluf(a[i] + b[i] + g[i]);
+}
+
+// ---- deterministic noise (splitmix64 + Box-Muller) -----------------------------------------------------------------
+struct Rng {
+  uint64_t s;
+  uint64_t next() { uint64_t z = (s += 0x9E3779B97F4A7C15ull); z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
+  double u01() { return ((next() >> 11) + 0.5) * (1.0 / 9007199254740992.0); }
+  void normals(float* out, size_t n) {
+    for (size_t i = 0; i < n; i += 2) {
+      double r = sqrt(-2.0 * log(u01())), th = 6.283185307179586 * u01();
+      out[i] = (float)(r * cos(th)); if (i + 1 < n) out[i + 1] = (float)(r * sin(th));
+    }
+  }
+};
+
+}  // namespace
+
+// ---- engine --------------------------------------------------------------------------------------------------------
+class Engine {
+ public:
+  QNN_INTERFACE_VER_TYPE Q{};
+  QNN_SYSTEM_INTERFACE_VER_TYPE QS{};
+  void *hb = nullptr, *hs = nullptr;
+  Qnn_BackendHandle_t backend = nullptr; Qnn_DeviceHandle_t device = nullptr; Qnn_LogHandle_t log = nullptr;
+  uint32_t powerId = 0; QnnHtpDevice_PerfInfrastructure_t perf{}; bool havePerf = false, perfOn = false;
+
+  // model
+  std::vector<uint8_t> ctxBytes; Qnn_ContextHandle_t ctx = nullptr; Qnn_GraphHandle_t graph = nullptr;
+  std::vector<TensorIO> in, out;
+  TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr;
+  std::vector<float> condW, vbias; int steps = 6; bool loaded = false;
+
+  void check(Qnn_ErrorHandle_t e, const char* what) { if (e != QNN_SUCCESS) fail("%s failed: 0x%lx", what, (unsigned long)e); }
+
+  void init(const std::string& libDir) {
+    std::string d = libDir;
+    // the HTP stub finds libQnnHtpV75Skel.so through FastRPC -> ADSP_LIBRARY_PATH (must be set before the backend is created)
+    std::string adsp = d + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
+    setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
+    setenv("LD_LIBRARY_PATH", d.c_str(), 1);
+    std::string pb = d + "/libQnnHtp.so", ps = d + "/libQnnSystem.so";
+    hb = dlopen(pb.c_str(), RTLD_NOW | RTLD_LOCAL); if (!hb) fail("dlopen %s: %s", pb.c_str(), dlerror());
+    hs = dlopen(ps.c_str(), RTLD_NOW | RTLD_LOCAL); if (!hs) fail("dlopen %s: %s", ps.c_str(), dlerror());
+    auto gp = (Qnn_ErrorHandle_t(*)(const QnnInterface_t***, uint32_t*))dlsym(hb, "QnnInterface_getProviders");
+    auto gps = (Qnn_ErrorHandle_t(*)(const QnnSystemInterface_t***, uint32_t*))dlsym(hs, "QnnSystemInterface_getProviders");
+    if (!gp || !gps) fail("QNN getProviders symbols missing");
+    const QnnInterface_t** prov = nullptr; uint32_t np = 0; check(gp(&prov, &np), "getProviders");
+    bool ok = false;
+    for (uint32_t i = 0; i < np; i++)
+      if (prov[i]->apiVersion.coreApiVersion.major == QNN_API_VERSION_MAJOR && prov[i]->apiVersion.coreApiVersion.minor >= QNN_API_VERSION_MINOR) { Q = prov[i]->QNN_INTERFACE_VER_NAME; ok = true; break; }
+    if (!ok) fail("no compatible QNN interface");
+    const QnnSystemInterface_t** sp = nullptr; uint32_t nsp = 0; check(gps(&sp, &nsp), "sys getProviders");
+    ok = false;
+    for (uint32_t i = 0; i < nsp; i++) if (sp[i]->systemApiVersion.major == QNN_SYSTEM_API_VERSION_MAJOR) { QS = sp[i]->QNN_SYSTEM_INTERFACE_VER_NAME; ok = true; break; }
+    if (!ok) fail("no compatible QNN system interface");
+    if (Q.logCreate) Q.logCreate(logCb, QNN_LOG_LEVEL_ERROR, &log);
+    check(Q.backendCreate(log, nullptr, &backend), "backendCreate");
+    check(Q.deviceCreate(log, nullptr, &device), "deviceCreate");
+    if (Q.deviceGetInfrastructure) {
+      QnnDevice_Infrastructure_t infra = nullptr;
+      if (Q.deviceGetInfrastructure(&infra) == QNN_SUCCESS && infra) {
+        auto* h = (QnnHtpDevice_Infrastructure_t*)infra;
+        if (h->infraType == QNN_HTP_DEVICE_INFRASTRUCTURE_TYPE_PERF) { perf = h->perfInfra; havePerf = perf.createPowerConfigId != nullptr; }
+      }
+    }
+  }
+
+  void perfBurst(bool on) {
+    if (!havePerf) return;
+    if (!on) {
+      if (perfOn) { if (perf.destroyPowerConfigId) perf.destroyPowerConfigId(powerId); perfOn = false; }
+      return;
+    }
+    if (perfOn) return;
+    if (perf.createPowerConfigId(0, 0, &powerId) != QNN_SUCCESS) return;
+    QnnHtpPerfInfrastructure_PowerConfig_t dcvs = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+    dcvs.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DCVS_V3;
+    auto& d = dcvs.dcvsV3Config;
+    d.contextId = powerId; d.setDcvsEnable = 1; d.dcvsEnable = 0;
+    d.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
+    d.setSleepLatency = 1; d.sleepLatency = 40; d.setSleepDisable = 1; d.sleepDisable = 1;
+    d.setBusParams = 1; d.setCoreParams = 1;
+    auto corner = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+    d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = corner;
+    d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = corner;
+    QnnHtpPerfInfrastructure_PowerConfig_t poll = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+    poll.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_POLLING_TIME; poll.rpcPollingTimeConfig = 9999;
+    QnnHtpPerfInfrastructure_PowerConfig_t lat = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+    lat.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_CONTROL_LATENCY; lat.rpcControlLatencyConfig = 100;
+    const QnnHtpPerfInfrastructure_PowerConfig_t* cfgs[] = {&dcvs, &poll, &lat, nullptr};
+    perfOn = perf.setPowerConfig(powerId, cfgs) == QNN_SUCCESS;
+  }
+
+  void unloadModel() {
+    if (ctx) { Q.contextFree(ctx, nullptr); ctx = nullptr; graph = nullptr; }
+    in.clear(); out.clear(); ctxBytes.clear(); ctxBytes.shrink_to_fit(); loaded = false;
+  }
+
+  void loadModel(const std::string& path) {
+    unloadModel();
+    FILE* f = fopen(path.c_str(), "rb"); if (!f) fail("cannot open %s", path.c_str());
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    ctxBytes.resize(sz);
+    if (fread(ctxBytes.data(), 1, sz, f) != (size_t)sz) { fclose(f); fail("short read of %s", path.c_str()); }
+    fclose(f);
+    QnnSystemContext_Handle_t sh = nullptr; check(QS.systemContextCreate(&sh), "systemContextCreate");
+    const QnnSystemContext_BinaryInfo_t* bi = nullptr; Qnn_ContextBinarySize_t bis = 0;
+    check(QS.systemContextGetBinaryInfo(sh, ctxBytes.data(), sz, &bi, &bis), "getBinaryInfo");
+    uint32_t nin = 0, nout = 0; const char* gname = nullptr; Qnn_Tensor_t *ins = nullptr, *outs = nullptr;
+    auto pick = [&](auto& v) {
+      auto& g = v.graphs[0];
+      if (g.version == QNN_SYSTEM_CONTEXT_GRAPH_INFO_VERSION_1) { gname = g.graphInfoV1.graphName; ins = g.graphInfoV1.graphInputs; nin = g.graphInfoV1.numGraphInputs; outs = g.graphInfoV1.graphOutputs; nout = g.graphInfoV1.numGraphOutputs; }
+      else if (g.version == QNN_SYSTEM_CONTEXT_GRAPH_INFO_VERSION_2) { gname = g.graphInfoV2.graphName; ins = g.graphInfoV2.graphInputs; nin = g.graphInfoV2.numGraphInputs; outs = g.graphInfoV2.graphOutputs; nout = g.graphInfoV2.numGraphOutputs; }
+      else { gname = g.graphInfoV3.graphName; ins = g.graphInfoV3.graphInputs; nin = g.graphInfoV3.numGraphInputs; outs = g.graphInfoV3.graphOutputs; nout = g.graphInfoV3.numGraphOutputs; }
+    };
+    if (bi->version == QNN_SYSTEM_CONTEXT_BINARY_INFO_VERSION_1) pick(bi->contextBinaryInfoV1);
+    else if (bi->version == QNN_SYSTEM_CONTEXT_BINARY_INFO_VERSION_2) pick(bi->contextBinaryInfoV2);
+    else pick(bi->contextBinaryInfoV3);
+    std::string gn = gname;
+    in.resize(nin); out.resize(nout);
+    for (uint32_t i = 0; i < nin; i++) in[i].init(ins[i]);
+    for (uint32_t i = 0; i < nout; i++) out[i].init(outs[i]);
+    QS.systemContextFree(sh);
+    auto find = [&](const char* n) -> TensorIO* { for (auto& t : in) if (t.name == n) return &t; fail("graph has no input '%s'", n); };
+    X = find("x"); COND = find("cond"); LOCAL = find("local_onehot"); V = &out[0];
+    if (X->n != (size_t)kLatN || COND->n != (size_t)CD || LOCAL->n != (size_t)(kLocalFields * kLocalPad) || V->n != (size_t)kLatN) fail("unexpected graph I/O sizes");
+    check(Q.contextCreateFromBinary(backend, device, nullptr, ctxBytes.data(), sz, &ctx, nullptr), "contextCreateFromBinary");
+    check(Q.graphRetrieve(ctx, gn.c_str(), &graph), "graphRetrieve");
+    ctxBytes.clear(); ctxBytes.shrink_to_fit();   // the context owns its own copy now
+    loaded = true;
+  }
+
+  double execOnce() {
+    std::vector<Qnn_Tensor_t> ti, to;
+    for (auto& io : in) { io.toDevice(); ti.push_back(io.t); }
+    for (auto& io : out) to.push_back(io.t);
+    auto t0 = Clock::now();
+    Qnn_ErrorHandle_t e = Q.graphExecute(graph, ti.data(), (uint32_t)ti.size(), to.data(), (uint32_t)to.size(), nullptr, nullptr);
+    double ms = msSince(t0);
+    if (e != QNN_SUCCESS) fail("graphExecute error 0x%lx", (unsigned long)e);
+    for (auto& io : out) io.fromDevice();
+    return ms;
+  }
+
+  ~Engine() {
+    unloadModel(); perfBurst(false);
+    if (device && Q.deviceFree) Q.deviceFree(device);
+    if (backend && Q.backendFree) Q.backendFree(backend);
+    if (log && Q.logFree) Q.logFree(log);
+    // libraries are intentionally kept loaded (HTP runtime does not like being dlclose'd)
+  }
+};
+
+Engine* create(const std::string& libDir, std::string& err) {
+  std::unique_ptr<Engine> e(new Engine());
+  try { e->init(libDir); } catch (const std::exception& ex) { err = ex.what(); return nullptr; }
+  err.clear(); return e.release();
+}
+
+std::string load(Engine* e, const std::string& ctx, const std::string& cond, const std::string& vbias, int steps) {
+  try {
+    size_t mlp = (size_t)CD * TD + CD + (size_t)CD * CD + CD;
+    e->condW = readFloats(cond, 2 * mlp + (size_t)CD * GD);
+    e->vbias = readFloats(vbias, kLatN);
+    e->steps = steps;
+    e->loadModel(ctx);
+    // warm-up (the first execute maps the weights)
+    std::fill(e->X->host.begin(), e->X->host.end(), 0.f); std::fill(e->COND->host.begin(), e->COND->host.end(), 0.f);
+    std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
+    e->perfBurst(true); e->execOnce(); e->execOnce();
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st) {
+  try {
+    if (!e->loaded) fail("model not loaded");
+    auto t0 = Clock::now(); double npu = 0, host = 0;
+    e->perfBurst(true);
+    std::vector<float> gOne(GD, 0.f), g(CD);
+    for (int i = 0; i < kGlobalFields; i++) { int id = gids[i]; if (id < 0 || id >= kGlobalPad) id = 0; gOne[i * kGlobalPad + id] = 1.f; }
+    std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
+    for (int i = 0; i < kLocalFields; i++) { int id = lids[i]; if (id < 0 || id >= kLocalPad) id = 0; e->LOCAL->host[i * kLocalPad + id] = 1.f; }
+    globalProj(e->condW, gOne.data(), g.data());
+    Rng rng{seed * 0x2545F4914F6CDD1Dull + 12345};
+    rng.normals(e->X->host.data(), e->X->n);
+    const int S = e->steps; const float shift = 3.0f;
+    auto sched = [&](int i) { float u = 1.0f - (float)i / (float)S; return shift * u / (1.0f + (shift - 1.0f) * u); };
+    for (int i = 0; i < S; i++) {
+      float t = sched(i), dt = t - sched(i + 1);
+      auto th = Clock::now(); computeCond(e->condW, t, dt, g.data(), e->COND->host.data()); host += msSince(th);
+      npu += e->execOnce();
+      const float* v = e->V->host.data(); const float* vb = e->vbias.data(); float* x = e->X->host.data();
+      for (size_t k = 0; k < e->X->n; k++) x[k] -= dt * (v[k] + vb[k]);
+    }
+    const float* x = e->X->host.data();     // NCHW -> NHWC
+    for (int c = 0; c < kLatC; c++) for (int h = 0; h < kLatH; h++) for (int w = 0; w < kLatW; w++)
+      outNHWC[(h * kLatW + w) * kLatC + c] = x[(c * kLatH + h) * kLatW + w];
+    if (st) { st->npuMs = npu; st->hostMs = host; st->totalMs = msSince(t0); st->steps = S; }
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+void setPerf(Engine* e, bool burst) { if (e) e->perfBurst(burst); }
+void destroy(Engine* e) { delete e; }
+
+}  // namespace animit

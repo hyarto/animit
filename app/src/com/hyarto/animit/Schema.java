@@ -1,0 +1,89 @@
+package com.hyarto.animit;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Random;
+
+/** Attribute vocabulary (attributes-anime.json): fields sorted alphabetically, values numbered from 1, 0 = not set. */
+final class Schema {
+    final String[] gFields, lFields;
+    final String[][] gVals, lVals;
+
+    Schema(String json) throws JSONException {
+        JSONObject root = new JSONObject(json);
+        JSONObject g = root.getJSONObject("global"), l = root.getJSONObject("local");
+        gFields = sortedKeys(g); lFields = sortedKeys(l);
+        gVals = values(g, gFields); lVals = values(l, lFields);
+    }
+
+    private static String[] sortedKeys(JSONObject o) {
+        List<String> k = new ArrayList<>();
+        for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) k.add(it.next());
+        Collections.sort(k);
+        return k.toArray(new String[0]);
+    }
+
+    private static String[][] values(JSONObject o, String[] fields) throws JSONException {
+        String[][] r = new String[fields.length][];
+        for (int i = 0; i < fields.length; i++) {
+            JSONArray a = o.getJSONArray(fields[i]);
+            r[i] = new String[a.length()];
+            for (int j = 0; j < a.length(); j++) r[i][j] = a.getString(j);
+        }
+        return r;
+    }
+
+    int globalIndex(String field) { for (int i = 0; i < gFields.length; i++) if (gFields[i].equals(field)) return i; return -1; }
+    int localIndex(String field) { for (int i = 0; i < lFields.length; i++) if (lFields[i].equals(field)) return i; return -1; }
+
+    String[] styles() { return gVals[globalIndex("anime_style")]; }
+
+    /** style: 0 = random, else 1-based vocabulary id */
+    int[] randomGlobal(Random r, int style) {
+        int[] g = new int[gFields.length];
+        for (int i = 0; i < g.length; i++) {
+            String f = gFields[i];
+            if (f.equals("domain")) g[i] = 1;
+            else if (f.equals("anime_style") && style > 0) g[i] = style;
+            else g[i] = 1 + r.nextInt(gVals[i].length);
+        }
+        return g;
+    }
+
+    private static boolean always(String f) {
+        switch (f) {
+            case "anime_hair_color": case "anime_hair_style": case "anime_eye_color": case "anime_expression":
+            case "anime_view": case "anime_outfit_color": case "anime_skin_tone": return true;
+            default: return false;
+        }
+    }
+
+    int[] randomLocal(Random r) {
+        int[] l = new int[lFields.length];
+        for (int i = 0; i < l.length; i++) {
+            float p = always(lFields[i]) ? 1f : lFields[i].equals("anime_eyewear") ? 0.2f : 0.55f;
+            l[i] = r.nextFloat() < p ? 1 + r.nextInt(lVals[i].length) : 0;
+        }
+        return l;
+    }
+
+    private static String pretty(String s) { return s.replace('_', ' '); }
+
+    String caption(int[] g, int[] l) {
+        StringBuilder sb = new StringBuilder();
+        int si = globalIndex("anime_style"), oi = globalIndex("anime_outfit");
+        sb.append(pretty(gVals[si][g[si] - 1])).append(" \u00b7 ").append(pretty(gVals[oi][g[oi] - 1])).append('\n');
+        boolean first = true;
+        for (int i = 0; i < lFields.length; i++) {
+            if (l[i] == 0) continue;
+            if (!first) sb.append(" \u00b7 ");
+            sb.append(pretty(lVals[i][l[i] - 1])); first = false;
+        }
+        return sb.toString();
+    }
+}

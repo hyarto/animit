@@ -1,0 +1,92 @@
+# agents.md — animit (Anime Vinca → QNN / Hexagon V75 NPU)
+
+> 这是 animit 子工程的记忆文件。跨对话工作先读本文件 + todo.md。每完成一步就更新(防止进度丢失)。
+> 本文件的权威副本: Mac `~/project/animit/agents.md`;dev 机 `~/qnnproject/work/animit/agents.md` 是同步副本。
+> 同步命令 (沙箱): `source ~/.ts-tools/env.sh; rscp put animit/agents.md project/animit/agents.md; rscp put animit/todo.md project/animit/todo.md; ./animit/dev.sh 'cat > ~/qnnproject/work/animit/agents.md' < animit/agents.md` (todo 同理)
+> 另有 dev 机上更早的 DLSS→V75 项目记录: `~/qnnproject/agents.md` (QAIRT 环境、真机部署、踩坑,必读)。
+
+## 任务
+把 anime 版 Oleander 设计的学生模型 (HF bucket `heyanzhuo/samples/train-anime-vinca/{cfg6,cfg12}/ema.pt`, 183.7M 参数,
+18x12 与 9x6 两个分辨率都有 DiT 块, 条件生成, 不带 pose) 转成 QNN (Hexagon V75 / SD8Gen3 NPU), 先做单个 (不做 batch),
+真机测速。只看 latent, 要看图用 TAEF2 (原版 madebyollin/taef2 → `legit-taef2-base-decoder`)。
+最终产物放到 GitHub prerelease `hyarto/Legit-DiT-LiteRT` tag `v0.1.0-pre` (作为 anime 模式的另一个模型选择)。
+
+## 机器 / 访问 (凭据不写进仓库; 沙箱里在 ~/.ts-tools/env, 权限 600)
+- 沙箱 (本对话的操作端): 每次新对话沙箱都是新的 (工作目录 `/home/user/sandbox`, 本工程目录 `animit/`), 要重新连:
+  `cd animit && bash setup.sh --ts-key <key> --host 100.84.142.81 --user reolink --pass '<pw>' --gh-token <ghp> --xfer`
+  (setup.sh 来自 https://github.com/hyarto/ts-tools/releases/latest/download/setup.sh)。完成后 `source ~/.ts-tools/env.sh` 得到 rssh/rscp/xfer/xfer-up。
+  本次(第二次)沙箱是 TUN 模式 (TS_USERSPACE=0), 不再需要 userspace ProxyCommand。
+- Mac: reolink@100.84.142.81, 项目目录 ~/project。`rssh '<cmd>'` (默认 shell 是 zsh)。
+- dev linux (x86_64, Ubuntu24.04, 16C/46G, RTX5060 8G): 主机名 app, `dev@100.104.234.78:2201`。无 sudo。
+  **沙箱直连 dev:2201 超时** (tailscale 走 DERP, TCP 不通), Mac 到 dev 是通的 → 用 `animit/dev.sh '<cmd>'`
+  (经 Mac 的 `nc` 做 ProxyCommand, 见脚本; 注意 Mac 不允许 ssh -L 端口转发, 所以必须用 ProxyCommand+nc)。
+  `dev.sh` 内容在沙箱 animit/ 下, 丢了就按上面描述重写 (outer: sshpass -p <dev pw> ssh -p 2201 ... -o ProxyCommand="sshpass -e ssh reolink@mac nc %h %p")。
+  QAIRT 2.53 在 dev `~/qnnproject/qairt/2.53.40.261203`。
+- 真机 SD8Gen3: root@192.168.124.9 (只能从 dev/Mac 访问), 经 dev 的 `~/qnnproject/work/bin/phone "<cmd>"` / `phonescp` / `phoneget`。systemd glibc aarch64 Linux, 不是 Android。
+- 后台任务必须 `setsid nohup ... </dev/null >log 2>&1 &`。**不要在命令里写 `pkill -f "<和自己命令行相同的串>"`**(会杀掉自己的 shell)。
+
+## 目录 (dev: `~/qnnproject/work/animit/`)
+- `src/{cfg6,cfg12}/ema.pt` 已下载; `src/cfg6.safetensors` 已转; `litert/` = Legit-DiT-LiteRT 克隆 (legit_litert/{dit,ops,anime}.py)
+- `venv/` (torch/onnx 导出), `qenv/` (qairt-converter 用的 python), `env.sh` (QAIRT 环境, `. env.sh`)
+- `export_onnx.py <cfgN> [--host-cond] [--taps] [--tag]` → `out/cfgN/dit[_hc][_taps].onnx`, `ref/*.npy` (fp32 参考轨迹+tap), `io.json`, `cond.bin`
+- `pipeline.sh <cfgN> <onnx> <tag>`: ONNX→DLC(fp16, preserve_io_datatype)→V75 context binary (`compile.sh`, cfg/htp_v75_<tag>.json: vtcm 8MB, O=3, soc_id 57)→部署到真机 `/data/animit/<cfgN>/`
+- `runner/dit_run.cpp` (用 `runner/build.sh` 以 zig 交叉编译为 aarch64, 真机 `/data/animit/dit_run`): 模式 info/exec/bench/sample; `phone_exec.sh <mode> <ctx> ...` 在真机上调用它
+- `mkraw.py` 写 raw 输入; `compare.py` 比较 NPU 6 步轨迹 vs fp32 参考; `taps_cmp.py <out/cfgN> <taps输出目录>` 逐层对比; `diag_norm.py` output_norm 诊断
+- 真机: `/data/dlss_v75/{bin,lib}` (QNN 运行库, 旧 DLSS 项目留下), `/data/animit/{lib2,cfg6,dit_run}`
+
+## 已知背景
+- tflite 版 `legit-dit-anime-vinca-cfg6/12.tflite` 已在 prerelease 里 (729MB, fp32)。manifest: models.anime-vinca。
+- fp16 激活峰值: cfg6 52.3 / cfg12 44.8 (无 massive activation), 但 bottleneck/dec 块残差流到 ~190 (token_norm 用 `_SQ_SCALE`=1/16 预缩放避免 d*d 溢出) => QNN FP16 可行。
+- DiT 接口 (原): x (1,36,24,32 NHWC latent) time_feat/step_feat (1,256) global_onehot local_onehot; anime 不用 pose。
+  ONNX/QNN 用 NCHW: x[1,32,36,24] (潜变量 36x24, 通道32)。CFG 已烘焙进权重, 每步一次前向 `x ← x − dt·v`。cfg6=6 步, cfg12=12 步。
+  schedule: shift=3 的 flow schedule, sched[i]=shift*u/(1+(shift-1)u), u=1-i/steps。time_features(v)= cos/sin(v*1000*10000^(-i/128))。
+- **host-cond**: cond = silu(time_mlp(tf(t)) + step_mlp(tf(dt)) + global_proj(global_onehot)) 是一个640维向量。它是大数相消的 MLP, fp16 在 NPU 上算误差 ~4% 且污染每个块 → 放主机 fp32 算 (cond.bin 存权重, 布局见 export_onnx.write_cond_bin), NPU 图输入变成 x[1,32,36,24], cond[1,640], local_onehot[1,15,85]。
+
+## 进度日志 (新的在下面追加)
+- 2026-12-16 #1: 打通 tailscale → Mac/dev; 发现 dev 上已有 DLSS→V75 的全套 QAIRT 流程; 找到 prerelease 在 Legit-DiT-LiteRT。
+- 2026-12-16 #1(未记录, #2 从 dev 文件时间戳+结果文件还原): cfg6 ONNX 导出→DLC→V75 context→真机运行均已打通。
+  * 纯 fp16 全图 (dit_fp16, in-graph cond): step0 v relL2 6.7%, 6 步终 latent relL2 15.2%, corr 0.988 (npu_vs_fp32.json)。
+  * 逐层 taps 比较 (taps_cmp.py): 误差从 t_eh0 就有 3% → 根因是 cond MLP 在 fp16 (见 host-cond)。改 host-cond (`dit_hc_taps`) 后:
+    所有块 relL2 0.1–0.4% (t_bn7 0.44%, t_dm1 0.34%), 速度场 4.3%, **全部剩余误差来自 t_onorm (output_norm) 5.1%**。
+  * `diag_norm.py` 结论: NPU 的 output_norm 输出 ≈ `LN(x)*weight` **没有加 bias** (与 no-bias 的 relL2 3.3e-4, 与带 bias 5e-2); bias |b|≤0.186。即 QNN/HTP 丢了 LayerNorm 后的 Add(bias)。
+- 2026-12-16 #2: 计划修复: 导出时把 output_norm 的 bias 从图里去掉, `conv0(b_map)` (无 conv bias, 含 zero-padding 边界) 预算成 fp32 常量 `vbias.bin` [1,32,36,24], 主机加到速度场。再把 runner 的 sample 模式改成 host-cond + vbias。
+- 2026-12-16 #2 **cfg6 修复并验证成功** (tools/export_onnx.py `--host-cond --onorm-fold`, runner `sample --cond-bin --vbias`):
+  * output_norm 的 weight 折进 output conv, bias 贡献 conv0(b-map) 预算成 vbias.bin 由主机加; 折叠后图+vbias 与原模型差 1.7e-5。
+  * 真机 NPU (V75, burst) 6 步采样 vs fp32: 速度场 relL2 0.28%–0.74%, **终 latent relL2 0.51%, corr 0.99999** (npu6hc, 原来 15.2%)。
+  * **速度: NPU 14.6 ms/步, cfg6 6 步 sample 中位数 88.0 ms (min 86.7, max 90.1; 含主机 fp32 cond MLP + 减法)**。context 加载 141 ms, 349 MiB。
+  * 产物: dev `out/cfg6/qnn/ctx/dit_hc_of_v75.bin` (366MB, V75 context), `out/cfg6/{cond.bin,vbias.bin}`; 真机 `/data/animit/cfg6/{dit_hc_of_v75.bin,data/*}`。
+  * 真机内核其实是 android14 (pineapple) aarch64; 退出时的 `<E> exits ... m_mutex` 是旧运行时的无害噪声。
+  * 工具备份在沙箱 animit/tools/ (export_onnx.py, dit_run.cpp, pipeline.sh, ...) —— 这是 dev 上文件的副本, 发布时要放进仓库。
+  * cfg12: 后台跑 `export_onnx cfg12 --host-cond --onorm-fold && pipeline.sh` → dev `pipe12.log`。
+- 2026-12-16 #2 **cfg12 同样成功**: `export_onnx.py cfg12 --host-cond --onorm-fold && pipeline.sh cfg12 dit_hc_of.onnx dit_hc_of` (dev out/cfg12/…, 真机 /data/animit/cfg12/)。
+  真机 12 步采样 vs fp32: v relL2 0.27%–0.89%, **终 latent relL2 0.58%, corr 0.99999**; **15.0 ms/步, 12 步 median 180.3 ms (min 175.0, max 183.9)**。
+  真机脚本: `/data/animit/phone_sample.sh <cfgN> <steps> <outdir> [n] [perf] [--dump]` (源: tools/phone_sample.sh)。
+- 2026-12-16 #2 **TAEF2 目视验证**: 原版 TAEF2 decoder (release 里 legit-taef2-base-decoder.tflite, dev 上 `decode_taef2.py` + ai-edge-litert) 解码 NPU latent vs fp32: PSNR cfg6 54.07 dB / cfg12 53.45 dB (未修复的旧版 27.29 dB, 肉眼可见偏暗/细节糊)。
+- 2026-12-16 #2 **perf 模式 (cfg6 6 步 median)**: off 103.4 ms / burst 91.7 ms (另一次 88.0) / turbo 90.0 ms。burst 与 turbo 差别很小。
+- 2026-12-16 #2 **已发布到 prerelease hyarto/Legit-DiT-LiteRT v0.1.0-pre** (tools/publish_qnn.py, 只新增资产, 旧 29 个 tflite 未动):
+  `legit-dit-anime-vinca-{cfg6,cfg12}.v75.{ctx,cond,vbias}.bin`, `qnn-v75-tools.tar.gz`, `qnn_preview_cfg{6,12}.png`, `qnn_report_anime-vinca.json`;
+  manifest.json 仅在 `models.anime-vinca.qnn` 下新增条目 (已逐项核对其余内容与旧版一致; 旧版备份: 沙箱 animit/manifest.orig.json, dev manifest.json.bak-*)。
+  注意 ctx.bin 绑定 V75 + QAIRT 2.53 (运行库用真机 /data/dlss_v75/lib), 不可移植到其它 SoC/SDK。
+## 剩余可选项
+- Android 真机 (非这块 systemd 板) 上验证; TAEF2 也上 NPU; 多 prompt 的质量验证 (目前只测了 1 组随机 condition 的轨迹);
+- INT8/W8A16 量化 (现在 FP16 已 88/180ms, 暂无必要); batch 版 (用户说先不做); mask 版 (还没训好)。
+
+---
+# ===== 第 3 次对话 (#3): Android 应用 =====
+目标: 用 cfg6/cfg12 的 QNN V75 ctx + LiteRT TAEF2 解码器, 做无限 feed 的 Android 应用, 发布到 GitHub 公开仓库 `hyarto/animit`。
+## 沙箱 (本次 #3) 状态
+- 工作目录 `/home/user/sandbox/animit` (本工程), setup.sh 已跑通 (userspace/TUN 见 ~/.ts-tools/env.sh); `dev.sh` 是 dev.sh.txt 改名。
+- Android 工具链 (极简, 无 gradle): `install_android.sh` => ~/android-sdk (cmdline-tools, platform-34, build-tools 34.0.0, NDK 27.0.12077973) + JDK17 (apt)。
+- QNN 头文件/Android 库从 dev 取: `qnn/include/QNN`, `qnn/lib/aarch64-android/{libQnnHtp,libQnnHtpV75Stub,libQnnSystem}.so`, `qnn/lib/hexagon-v75/unsigned/libQnnHtpV75Skel.so` (这些是高通 SDK 文件, 不进 git, 用 `tools/fetch_qnn_libs.sh` 取)。
+- LiteRT: Maven `com.google.ai.edge.litert:litert:1.4.1` + `litert-api:1.4.1` 的 AAR (放 deps/, 不进 git, `tools/fetch_deps.sh`)。
+- python venv `~/venv` (ai-edge-litert numpy pillow) 用来在沙箱里解码 latent。
+## 应用结构 (app/)
+- `jni/animit_core.{h,cpp}`: QNN 采样核心 (来自 dit_run.cpp, 无 Android 依赖); `animit_jni.cpp` JNI; `animit_cli.cpp` = 真机(systemd glibc)上的同核测试 CLI。
+- Java (无 AndroidX, 无 Kotlin): `src/com/hyarto/animit/*.java`; `build_apk.sh` 手工流水线 (aapt2 → javac → d8 → zip → zipalign → apksigner)。
+- 模型文件: App 首次运行从 GitHub prerelease 下载 (ctx 366MB + cond + vbias) 到 getExternalFilesDir/models, 也可 adb push 到同目录。TAEF2 解码器 tflite (5.7MB) 与词表 attributes-anime.json 打包在 assets。
+## 已验证 (#3)
+- animit_core 用 zig 交叉编译成 CLI, 在 8Gen3 真机上 cfg6 跑通: 6 步 ~88 ms (npu ~80 + host cond ~5)。**只用 libQnnHtp/Stub/Skel/System 四个库, 不需要 libQnnHtpPrepare (91MB)**。
+- 解码输出 [1,288,192,3] (H=288,W=192, 竖图), TAEF2 解码 latent NHWC [1,36,24,32]。四个种子+同一条件的图一致、质量正常 (t/c6.png)。
+- 条件编码: Schema 字段按字母序, 值从 1 编号, 0=未设置; global_onehot [3,145] (anime_outfit, anime_style, domain), local_onehot [15,85]。
+## 注意
+- 没有真 Android 设备可测 APK (真机板是 systemd glibc Linux)。APK 只做了构建 + aapt 校验, 在真 Android 上运行需用户反馈。
