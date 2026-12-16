@@ -90,3 +90,12 @@
 - 条件编码: Schema 字段按字母序, 值从 1 编号, 0=未设置; global_onehot [3,145] (anime_outfit, anime_style, domain), local_onehot [15,85]。
 ## 注意
 - 没有真 Android 设备可测 APK (真机板是 systemd glibc Linux)。APK 只做了构建 + aapt 校验, 在真 Android 上运行需用户反馈。
+## 发布 (#3)
+- 仓库 https://github.com/hyarto/animit (public), release v0.1.0 (prerelease) 含 `animit-v0.1.0.apk` (13.6MB, debug 签名, arm64-v8a)。
+- 发新版: `app/build_apk.sh` → `curl` 上传到 release (见 git log / 上面命令); 推送用 `git -c http.extraheader="Authorization: basic $(printf 'x-access-token:%s' $GH|base64 -w0)" push https://github.com/hyarto/animit.git main` (token 不写进 remote)。
+- dev.sh 需要环境变量 `DEV_PASS` (dev 机密码, 不入库)。
+- 真机板上的测试产物: `/data/animit/animit_cli`, `/data/animit/libmin/` (4 个库), 输出 `/data/animit/t1/*.nhwc`。
+## 下一步想法
+- 真 Android 机验证 (若失败看 `adb logcat -s animit`: 先查 dlopen / FastRPC / skel 路径 / 签名 PD)。
+- 非 V75 SoC: 需要对应 SoC 的 ctx 重新编译; 或做 tflite(GPU) 回退 (729MB fp32, 很慢)。
+- 可加: 同条件多种子"变体"、锁定属性 UI、cfg12 时 VAE 流水线并行 (NPU 生成与 CPU 解码重叠)。
