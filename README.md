@@ -39,3 +39,11 @@ tools/fetch_qnn_libs.sh /path/to/qairt/2.53.40.261203
 app/build_apk.sh                              # -> app/build/animit.apk (debug-signed)
 ```
 The APK bundles Qualcomm QNN runtime libraries (libQnnHtp, libQnnHtpV75Stub/Skel, libQnnSystem) from QAIRT 2.53 under Qualcomm's SDK license.
+
+
+## v0.2 
+- TAEF2 decoder converted to a QNN HTP V75 context (`tools/export_vae.py`, fp16, 3.2 ms on 8 Gen 3, PSNR 60 dB vs fp32) - the whole pipeline is on the NPU.
+- x1 / x2 / x3 feed layouts (button, pinch, settings), full-screen viewer, skeleton placeholders.
+- Like (heart / double tap) teaches the sampler your taste; reset it in Settings.
+- Settings: download mirror speed test (gh-proxy style mirrors), model/style, layout, taste.
+- Note: v0.2.0 is signed with a different debug key than v0.1.0 - uninstall v0.1.0 first.

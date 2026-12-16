@@ -56,7 +56,7 @@ final class ModelStore {
     }
 
     /** Downloads (resumable) + verifies sha256. Blocks; call from a worker thread. */
-    static void download(Context c, Spec s, Progress p, java.util.concurrent.atomic.AtomicBoolean cancel) throws IOException {
+    static void download(Context c, Spec s, java.util.List<String> prefixes, Progress p, java.util.concurrent.atomic.AtomicBoolean cancel) throws IOException {
         long total = s.totalBytes(), base = 0;
         for (File3 f : s.files()) {
             File dst = file(c, f);
@@ -65,28 +65,57 @@ final class ModelStore {
             long have = part.isFile() ? part.length() : 0;
             if (have > f.size) { part.delete(); have = 0; }
             if (have < f.size) {
-                HttpURLConnection con = (HttpURLConnection) new URL(BASE + f.name).openConnection();
-                con.setConnectTimeout(20000); con.setReadTimeout(30000);
-                con.setRequestProperty("User-Agent", "animit-android");
-                if (have > 0) con.setRequestProperty("Range", "bytes=" + have + "-");
-                int code = con.getResponseCode();
-                if (code == 200 && have > 0) { have = 0; part.delete(); }       // server ignored Range
-                else if (code != 200 && code != 206) throw new IOException("HTTP " + code + " for " + f.name);
-                try (InputStream is = con.getInputStream(); FileOutputStream os = new FileOutputStream(part, have > 0)) {
-                    byte[] buf = new byte[1 << 17]; int n; long last = 0;
-                    while ((n = is.read(buf)) > 0) {
-                        if (cancel.get()) throw new IOException("cancelled");
-                        os.write(buf, 0, n); have += n;
-                        long now = System.nanoTime();
-                        if (now - last > 150_000_000L) { last = now; p.onProgress(base + have, total); }
-                    }
-                } finally { con.disconnect(); }
+                IOException last = null;
+                for (String pre : prefixes) {
+                    try { fetch(pre + BASE + f.name, part, f, base, total, p, cancel); last = null; break; }
+                    catch (IOException e) { last = e; if (cancel.get()) throw e; }
+                }
+                if (last != null) throw last;
             }
             if (part.length() != f.size) throw new IOException(f.name + ": size " + part.length() + " != " + f.size + " (retry to resume)");
             if (!sha256(part).equalsIgnoreCase(f.sha)) { part.delete(); throw new IOException(f.name + ": sha256 mismatch, deleted"); }
             if (!part.renameTo(dst)) throw new IOException("rename failed " + dst);
             base += f.size; p.onProgress(base, total);
         }
+    }
+
+    /** one (resumable) HTTP attempt appending to part */
+    private static void fetch(String url, File part, File3 f, long base, long total, Progress p, java.util.concurrent.atomic.AtomicBoolean cancel) throws IOException {
+        long have = part.isFile() ? part.length() : 0;
+        if (have > f.size) { part.delete(); have = 0; }
+        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+        con.setConnectTimeout(8000); con.setReadTimeout(15000);
+        con.setRequestProperty("User-Agent", "animit-android");
+        if (have > 0) con.setRequestProperty("Range", "bytes=" + have + "-");
+        try {
+            int code = con.getResponseCode();
+            if (code == 200 && have > 0) { have = 0; part.delete(); }       // server ignored Range
+            else if (code != 200 && code != 206) throw new IOException("HTTP " + code + " for " + url);
+            try (InputStream is = con.getInputStream(); FileOutputStream os = new FileOutputStream(part, have > 0)) {
+                byte[] buf = new byte[1 << 17]; int n; long last = 0;
+                while ((n = is.read(buf)) > 0) {
+                    if (cancel.get()) throw new IOException("cancelled");
+                    os.write(buf, 0, n); have += n;
+                    long now = System.nanoTime();
+                    if (now - last > 150_000_000L) { last = now; p.onProgress(base + have, total); }
+                }
+            }
+        } finally { con.disconnect(); }
+    }
+
+    /** the TAEF2 decoder QNN context ships inside the APK; copy it to files/ once (QNN loads it from a path) */
+    static File vaeCtx(Context c) throws IOException {
+        File out = new File(c.getFilesDir(), "taef2_v75.ctx.bin");
+        long upd = 0;
+        try { upd = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime; } catch (Exception ignored) { }
+        if (out.isFile() && out.length() > 0 && out.lastModified() >= upd) return out;
+        try (java.io.InputStream is = c.getAssets().open("taef2_v75.ctx.bin")) {
+            File tmp = new File(out.getPath() + ".tmp");
+            try (FileOutputStream os = new FileOutputStream(tmp)) { byte[] b = new byte[1 << 16]; int n; while ((n = is.read(b)) > 0) os.write(b, 0, n); }
+            out.delete();
+            if (!tmp.renameTo(out)) throw new IOException("rename failed");
+        }
+        return out;
     }
 
     static String sha256(File f) throws IOException {

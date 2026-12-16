@@ -55,7 +55,9 @@ final class Schema {
         return g;
     }
 
-    private static boolean always(String f) {
+    static float baseP(String f) { return f.equals("anime_eyewear") ? 0.2f : 0.55f; }
+
+    static boolean always(String f) {
         switch (f) {
             case "anime_hair_color": case "anime_hair_style": case "anime_eye_color": case "anime_expression":
             case "anime_view": case "anime_outfit_color": case "anime_skin_tone": return true;
@@ -66,7 +68,7 @@ final class Schema {
     int[] randomLocal(Random r) {
         int[] l = new int[lFields.length];
         for (int i = 0; i < l.length; i++) {
-            float p = always(lFields[i]) ? 1f : lFields[i].equals("anime_eyewear") ? 0.2f : 0.55f;
+            float p = always(lFields[i]) ? 1f : baseP(lFields[i]);
             l[i] = r.nextFloat() < p ? 1 + r.nextInt(lVals[i].length) : 0;
         }
         return l;

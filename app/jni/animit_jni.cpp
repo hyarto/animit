@@ -35,6 +35,20 @@ JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_generate(JNIEnv* env, jc
   return nullptr;
 }
 
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_loadVae(JNIEnv* env, jclass, jlong h, jstring ctx) {
+  return jstr(env, animit::loadVae((animit::Engine*)h, str(env, ctx)));
+}
+
+// out: int[288*192] ARGB; ms: double[1] NPU ms
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_decodeLast(JNIEnv* env, jclass, jlong h, jintArray out, jdoubleArray ms) {
+  static thread_local int buf[animit::kImgH * animit::kImgW]; double t = 0;
+  std::string err = animit::decodeLast((animit::Engine*)h, buf, &t);
+  if (!err.empty()) return jstr(env, err);
+  env->SetIntArrayRegion(out, 0, animit::kImgH * animit::kImgW, buf);
+  if (ms) env->SetDoubleArrayRegion(ms, 0, 1, &t);
+  return nullptr;
+}
+
 JNIEXPORT void JNICALL Java_com_hyarto_animit_Native_setPerf(JNIEnv*, jclass, jlong h, jboolean on) { animit::setPerf((animit::Engine*)h, on); }
 JNIEXPORT void JNICALL Java_com_hyarto_animit_Native_destroy(JNIEnv*, jclass, jlong h) { animit::destroy((animit::Engine*)h); }
 

@@ -138,8 +138,8 @@ class Engine {
   uint32_t powerId = 0; QnnHtpDevice_PerfInfrastructure_t perf{}; bool havePerf = false, perfOn = false;
 
   // model
-  std::vector<uint8_t> ctxBytes; Qnn_ContextHandle_t ctx = nullptr; Qnn_GraphHandle_t graph = nullptr;
-  std::vector<TensorIO> in, out;
+  struct Model { std::vector<uint8_t> ctxBytes; Qnn_ContextHandle_t ctx = nullptr; Qnn_GraphHandle_t graph = nullptr; std::vector<TensorIO> in, out; };
+  Model dit, vae; bool vaeLoaded = false; std::vector<float> lastLat;   // lastLat = final DiT latent, NCHW
   TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr;
   std::vector<float> condW, vbias; int steps = 6; bool loaded = false;
 
@@ -204,13 +204,14 @@ class Engine {
     perfOn = perf.setPowerConfig(powerId, cfgs) == QNN_SUCCESS;
   }
 
-  void unloadModel() {
-    if (ctx) { Q.contextFree(ctx, nullptr); ctx = nullptr; graph = nullptr; }
-    in.clear(); out.clear(); ctxBytes.clear(); ctxBytes.shrink_to_fit(); loaded = false;
+  void unloadModel(Model& m) {
+    if (m.ctx) { Q.contextFree(m.ctx, nullptr); m.ctx = nullptr; m.graph = nullptr; }
+    m.in.clear(); m.out.clear(); m.ctxBytes.clear(); m.ctxBytes.shrink_to_fit();
   }
 
-  void loadModel(const std::string& path) {
-    unloadModel();
+  void loadModel(Model& m, const std::string& path) {
+    unloadModel(m);
+    auto& ctxBytes = m.ctxBytes; auto& in = m.in; auto& out = m.out; auto& ctx = m.ctx; auto& graph = m.graph;
     FILE* f = fopen(path.c_str(), "rb"); if (!f) fail("cannot open %s", path.c_str());
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     ctxBytes.resize(sz);
@@ -234,16 +235,21 @@ class Engine {
     for (uint32_t i = 0; i < nin; i++) in[i].init(ins[i]);
     for (uint32_t i = 0; i < nout; i++) out[i].init(outs[i]);
     QS.systemContextFree(sh);
-    auto find = [&](const char* n) -> TensorIO* { for (auto& t : in) if (t.name == n) return &t; fail("graph has no input '%s'", n); };
-    X = find("x"); COND = find("cond"); LOCAL = find("local_onehot"); V = &out[0];
-    if (X->n != (size_t)kLatN || COND->n != (size_t)CD || LOCAL->n != (size_t)(kLocalFields * kLocalPad) || V->n != (size_t)kLatN) fail("unexpected graph I/O sizes");
     check(Q.contextCreateFromBinary(backend, device, nullptr, ctxBytes.data(), sz, &ctx, nullptr), "contextCreateFromBinary");
     check(Q.graphRetrieve(ctx, gn.c_str(), &graph), "graphRetrieve");
     ctxBytes.clear(); ctxBytes.shrink_to_fit();   // the context owns its own copy now
+  }
+
+  void bindDit() {
+    auto find = [&](const char* n) -> TensorIO* { for (auto& t : dit.in) if (t.name == n) return &t; fail("graph has no input '%s'", n); };
+    X = find("x"); COND = find("cond"); LOCAL = find("local_onehot"); V = &dit.out[0];
+    if (X->n != (size_t)kLatN || COND->n != (size_t)CD || LOCAL->n != (size_t)(kLocalFields * kLocalPad) || V->n != (size_t)kLatN) fail("unexpected graph I/O sizes");
     loaded = true;
   }
 
-  double execOnce() {
+  double execOnce() { return execOnce(dit); }
+  double execOnce(Model& m) {
+    auto& in = m.in; auto& out = m.out; auto& graph = m.graph;
     std::vector<Qnn_Tensor_t> ti, to;
     for (auto& io : in) { io.toDevice(); ti.push_back(io.t); }
     for (auto& io : out) to.push_back(io.t);
@@ -256,7 +262,7 @@ class Engine {
   }
 
   ~Engine() {
-    unloadModel(); perfBurst(false);
+    unloadModel(dit); unloadModel(vae); perfBurst(false);
     if (device && Q.deviceFree) Q.deviceFree(device);
     if (backend && Q.backendFree) Q.backendFree(backend);
     if (log && Q.logFree) Q.logFree(log);
@@ -276,7 +282,7 @@ std::string load(Engine* e, const std::string& ctx, const std::string& cond, con
     e->condW = readFloats(cond, 2 * mlp + (size_t)CD * GD);
     e->vbias = readFloats(vbias, kLatN);
     e->steps = steps;
-    e->loadModel(ctx);
+    e->loadModel(e->dit, ctx); e->bindDit();
     // warm-up (the first execute maps the weights)
     std::fill(e->X->host.begin(), e->X->host.end(), 0.f); std::fill(e->COND->host.begin(), e->COND->host.end(), 0.f);
     std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
@@ -307,9 +313,37 @@ std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids,
       for (size_t k = 0; k < e->X->n; k++) x[k] -= dt * (v[k] + vb[k]);
     }
     const float* x = e->X->host.data();     // NCHW -> NHWC
+    e->lastLat.assign(x, x + kLatN);
     for (int c = 0; c < kLatC; c++) for (int h = 0; h < kLatH; h++) for (int w = 0; w < kLatW; w++)
       outNHWC[(h * kLatW + w) * kLatC + c] = x[(c * kLatH + h) * kLatW + w];
     if (st) { st->npuMs = npu; st->hostMs = host; st->totalMs = msSince(t0); st->steps = S; }
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+std::string loadVae(Engine* e, const std::string& ctx) {
+  try {
+    e->loadModel(e->vae, ctx);
+    auto find = [&](const char* n) -> TensorIO* { for (auto& t : e->vae.in) if (t.name == n) return &t; fail("vae graph has no input '%s'", n); };
+    TensorIO* lat = find("lat");
+    if (lat->n != (size_t)kLatN || e->vae.out.size() != 1 || e->vae.out[0].n != (size_t)(3 * kImgH * kImgW)) fail("unexpected VAE graph I/O sizes");
+    std::fill(lat->host.begin(), lat->host.end(), 0.f);
+    e->perfBurst(true); e->execOnce(e->vae); e->execOnce(e->vae);
+    e->vaeLoaded = true;
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+std::string decodeLast(Engine* e, int* argb, double* ms) {
+  try {
+    if (!e->vaeLoaded || e->lastLat.size() != (size_t)kLatN) fail("VAE not loaded / no latent");
+    TensorIO* lat = nullptr; for (auto& t : e->vae.in) if (t.name == "lat") lat = &t;
+    memcpy(lat->host.data(), e->lastLat.data(), kLatN * sizeof(float));
+    double t = e->execOnce(e->vae);
+    const float* o = e->vae.out[0].host.data(); const size_t pl = (size_t)kImgH * kImgW;   // planar RGB -> packed ARGB
+    auto q = [](float v) { int x = (int)((v + 1.f) * 127.5f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
+    for (size_t i = 0; i < pl; i++) argb[i] = (int)(0xFF000000u | (q(o[i]) << 16) | (q(o[pl + i]) << 8) | q(o[2 * pl + i]));
+    if (ms) *ms = t;
     return "";
   } catch (const std::exception& ex) { return ex.what(); }
 }

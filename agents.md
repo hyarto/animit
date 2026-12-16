@@ -99,3 +99,24 @@
 - 真 Android 机验证 (若失败看 `adb logcat -s animit`: 先查 dlopen / FastRPC / skel 路径 / 签名 PD)。
 - 非 V75 SoC: 需要对应 SoC 的 ctx 重新编译; 或做 tflite(GPU) 回退 (729MB fp32, 很慢)。
 - 可加: 同条件多种子"变体"、锁定属性 UI、cfg12 时 VAE 流水线并行 (NPU 生成与 CPU 解码重叠)。
+
+---
+# ===== 第 4 次对话 (#4): VAE 上 NPU + UI 升级 + 镜像测速 + 喜好学习 =====
+## 沙箱 (#4)
+- 沙箱 ~/sandbox 是 e2b 容器, sudo 可用; setup.sh 在 /tmp/setup.sh (重新下载即可); 仓库克隆在 ~/sandbox/animit; dev.sh 现在需要 `export DEV_PASS=<dev 密码>`。
+- install_android.sh 已修 (缺 mkdir -p $ANDROID_HOME)。
+## VAE (TAEF2 decoder) -> QNN V75 (已完成)
+- `tools/export_vae.py <taef2.safetensors> <out> --latent final.raw`: 用 legit_litert.taef2 (base 变体, 折叠 clamp*3 与 2y-1) 导出 NCHW ONNX: lat[1,32,36,24] -> rgb[1,3,288,192] (~[-1,1])。
+- 权重: https://huggingface.co/madebyollin/taef2/resolve/main/taef2.safetensors (10.7MB, dev 可直连 HF)。
+- dev: `pipeline.sh vae vae.onnx vae` (fp16, 15.0 GMAC, 1.7M 参数) -> `out/vae/qnn/ctx/vae_v75.bin` (3.2MB, 编译 0.4s); 真机 `/data/animit/vae/`。
+- **真机结果: NPU 3.2 ms (bench median 3.16), 对 fp32 torch 参考 PSNR(8bit) 60.3 dB, 最大差 2 级, relL2 0.18%**。之前 LiteRT CPU(4线程) 解码要慢得多 (应用里显示的 VAE ms)。
+- graph 输入名 `lat`, 输出名 `rgb` (fp32 io)。
+- **应用集成 (#4, 已编译, 真机板 CLI 已验证)**: `animit_core` 的 Engine 现在有两个 `Model` (dit / vae), 共用 backend+device。`loadVae(ctx)` / `decodeLast(argb*, ms*)` (JNI: `Native.loadVae/decodeLast`), `generate()` 把最终 NCHW latent 存进 `lastLat`, 解码结果是 packed ARGB int[288*192]。
+  VAE ctx 打包进 APK assets (`app/assets/taef2_v75.ctx.bin`, 3.2MB, 首次运行拷到 filesDir); 若 NPU 加载失败自动回退到旧的 LiteRT CPU 解码 (`Decoder.java`, assets/taef2_decoder.tflite)。
+  真机板 CLI (`animit_cli --vae vae_v75.bin`): cfg6 单张 DiT ~90 ms + VAE 3.3 ms, 图正常 (目视)。CLI 编译: dev 上 `~/qnnproject/work/venv/bin/python -m ziglang` (build_cli_phone.sh 用 `ZIGPY=` 指定)。
+## UI / 功能 (#4, v0.2.0)
+- 版面 x1/x2/x3: 顶栏按钮循环切换 / 双指缩放 / 设置里分段按钮; ListView 每行 N 个 Cell (无 AndroidX/RecyclerView), 生成中的位置显示脉动骨架。
+- 点赞: 心形按钮或双击图片; 单击打开全屏查看器 (Like/Save/Close)。**喜好学习** (`Taste.java`): 每次 like 给该图的每个属性值 +1 (旧分数衰减 3%), 之后每字段按 exp(0.9*score) 采样, 25% 纯探索; 可选局部字段是否出现按"被赞图里出现的频率"调整; 持久化在 SharedPreferences("taste"), 设置里有开关和"Clear learned preferences", 并显示 Favourites。
+- 下载镜像 (`Mirrors.java`): gh-proxy 系前缀列表 + direct; 测速 = 对真实模型文件 Range 取前 384KB, 记录 KB/s (失败=0, 之后跳过); 模式 auto(最快, 失败自动换下一个) / direct / 指定; 首次下载若没测过会先自动测速。设置里 "Test speed"。沙箱(海外)实测: gh-proxy.com / gh-proxy.org 可用, ghproxy.net 很慢, 其余多数连不上 (国内网络结果会不同, 所以 App 里实测)。
+- **签名**: 本沙箱新生成了 debug keystore (~/.animit-debug.keystore), 与 v0.1.0 的不同 => 装过 v0.1.0 的需先卸载。keystore 已备份到 Mac `~/project/animit/animit-debug.keystore` (不入库), 以后构建请取回同一把。
+- 没有真 Android 设备/模拟器可跑 UI, UI 只做过编译 + apksigner 校验; 请用户反馈 (先看 `adb logcat -s animit AndroidRuntime`)。
