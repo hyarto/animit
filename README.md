@@ -11,7 +11,7 @@ Android app (Snapdragon 8 Gen 3 / Hexagon **V75**) that endlessly generates anim
 ![cfg12](docs/preview_cfg12.png)
 
 ## Using the app
-Install `animit.apk` from the Releases page. On first start it downloads the selected model (≈372 MB, sha256-verified, resumable) —
+Install `animit-v2.1.0.apk` from the Releases page. On first start it downloads the selected model (≈372 MB, sha256-verified, resumable) —
 or `adb push` the three `legit-dit-anime-vinca-cfgN.v75.{ctx,cond,vbias}.bin` files to
 `/sdcard/Android/data/com.hyarto.animit/files/models/`. Scroll down for an endless feed (it stays a few images ahead of you);
 top-right buttons switch model (cfg6/cfg12) and pin an art style; ♥ saves to `Pictures/Animit`.
@@ -47,3 +47,11 @@ The APK bundles Qualcomm QNN runtime libraries (libQnnHtp, libQnnHtpV75Stub/Skel
 - Like (heart / double tap) teaches the sampler your taste; reset it in Settings.
 - Settings: download mirror speed test (gh-proxy style mirrors), model/style, layout, taste.
 - Note: v0.2.0 is signed with a different debug key than v0.1.0 - uninstall v0.1.0 first.
+
+## v2.1
+- **Fixed the loading flicker**: the whole feed used to flash on every new image. Tile binding is now idempotent and the skeleton is a clock-driven `Shimmer` drawable
+  (details in `agents.md`, section #5).
+- New motion: gradient wordmark, press-bounce buttons, shimmering skeletons with a reveal zoom-fade, heart burst on like / double-tap, springy full-screen viewer with drag-to-dismiss,
+  slide-up settings with staggered cards, animated orb + progress bar on the download screen, pulsing status dot, new launcher icon.
+- **Signing key is committed on purpose** (`keystore/animit-debug.keystore`, passwords in `keystore/keystore.properties`; it is a debug-grade key, nothing secret). Every build uses it,
+  so updates install over previous ones (v0.2.0+; v0.1.0 used another key).

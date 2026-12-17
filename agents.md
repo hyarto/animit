@@ -120,3 +120,30 @@
 - 下载镜像 (`Mirrors.java`): gh-proxy 系前缀列表 + direct; 测速 = 对真实模型文件 Range 取前 384KB, 记录 KB/s (失败=0, 之后跳过); 模式 auto(最快, 失败自动换下一个) / direct / 指定; 首次下载若没测过会先自动测速。设置里 "Test speed"。沙箱(海外)实测: gh-proxy.com / gh-proxy.org 可用, ghproxy.net 很慢, 其余多数连不上 (国内网络结果会不同, 所以 App 里实测)。
 - **签名**: 本沙箱新生成了 debug keystore (~/.animit-debug.keystore), 与 v0.1.0 的不同 => 装过 v0.1.0 的需先卸载。keystore 已备份到 dev `~/qnnproject/work/animit/app_backup/animit-debug.keystore` (Mac 离线时备份在 dev; 不入库), 以后构建请取回同一把。
 - 没有真 Android 设备/模拟器可跑 UI, UI 只做过编译 + apksigner 校验; 请用户反馈 (先看 `adb logcat -s animit AndroidRuntime`)。
+
+---
+# ===== 第 5 次对话 (#5): v2.1.0 — 修复加载闪烁 + 大量动画 + 新 UI, keystore 入库 =====
+## 沙箱 (#5)
+- 工作目录 `/home/user/sandbox/animit` (= 本仓库克隆, 文件工具的根是 `~/sandbox`, 路径写 `animit/...`)。沙箱 1GB 内存/2 核, 无 KVM => 不能跑模拟器, UI 只能编译验证。
+- 重连: `bash setup.sh --ts-key <key> --host 100.84.142.81 --user reolink --pass '<pw>' --gh-token <ghp> --xfer --no-docs` (setup.sh 见上)。dev 直连通 (5s), 也可用 `DEV_PASS=<pw> ./dev.sh '<cmd>'`。
+  **注意 dev.sh 里远程命令用单引号, 否则 `~`/`$HOME` 会被沙箱本地展开。**
+- 工具链: `bash install_android.sh` (~2 分钟), `tools/fetch_deps.sh` (LiteRT AAR), QNN 库用 `cd dev:~/qnnproject/qairt/2.53.40.261203 && tar cf - include lib/aarch64-android/{libQnnHtp,libQnnHtpV75Stub,libQnnSystem}.so lib/hexagon-v75/unsigned/libQnnHtpV75Skel.so | tar xf - -C qnn` 取 (不入库)。
+- 构建: `app/build_native.sh` (已有 build/jniLibs 则 build_apk.sh 会跳过; `REBUILD_NATIVE=1` 强制) → `app/build_apk.sh` → `app/build/animit.apk`。
+## keystore (按用户要求入库, 没关系)
+- `keystore/animit-debug.keystore` (PKCS12, alias `animit`) + `keystore/keystore.properties` (storePassword=keyPassword=`android`)。证书 SHA-256 `37:35:88:FE:CC:5A:63:EA:19:C3:67:AC:A0:8D:E9:0F:7F:79:19:EC:15:DD:FD:34:70:49:54:E3:C2:08:49:55`。
+  与 v0.2.0 同一把 (dev `~/qnnproject/work/animit/app_backup/` 的备份), 所以 v0.2.0 → v2.1.0 可直接覆盖安装; v0.1.0 (另一把 key) 需先卸载。
+- `build_apk.sh` 现在默认用仓库里的 keystore (`KEYSTORE=`/`KEYSTORE_PASS=` 可覆盖); .gitignore 已去掉 `*.keystore`。
+- 备份: dev `~/qnnproject/work/animit/app_backup/` (原有), Mac `~/project/animit/app_backup/` (#5 补上)。
+## 闪烁 bug 根因 (0.2.0) 与修复
+- 根因: 每来一张图/点一次赞都 `notifyDataSetChanged()` → 所有可见 Cell 重新 `bind`。旧 Cell 的状态 (`skeleton` 标志 + 挂在 `frame` 上的 alpha ObjectAnimator + 复用的 convertView) 与 index 无关,
+  ListView 回收/换位后: 骨架的 pulse 动画被重启/取消 (alpha 回跳), 已加载的 Cell 被当成"刚从骨架变成图"而重放 0→1 渐显, 且每次 bind 都 `setImageBitmap`/`setAlpha` => 整屏同时闪。 骨架 alpha 动画 phase 也全部一致 => "一起闪"。
+- 修复 (`MainActivity.Cell`): bind **幂等** (`boundKey==item` 时只同步爱心, 什么都不动); 渐显只在"这个格子正显示着第 N 个骨架、现在收到第 N 张图"时播放; 骨架改成 `Shimmer` Drawable (纯时钟函数, 无 per-view 动画状态, 带 per-index 相位形成流动波浪);
+  图渐显只动 `img` 的 alpha/scale (frame 裁剪), 淡入期间 Shimmer 垫在下面, 动画结束才移除; 被回收出内存的旧图改成线程池异步解码 (不再在 getView 里同步 decodeFile)。
+## v2.1.0 新增动画 / UI
+- 标题渐变流光 (ValueAnimator + LinearGradient matrix), 头部分层入场; 全部按钮 `pressable` (按下缩放+回弹) + RippleDrawable; 主按钮渐变粉→紫。
+- 状态栏 `PulseDot` (琥珀=加载 / 绿=就绪 / 红=错误, 带光晕)。 设置页: 上滑淡入 + 卡片依次入场, 关闭下滑淡出。 查看器: 弹性放大入场, 上下拖动/关闭按钮/返回键退出 (拖动时缩放+背景变淡)。
+- 双击/点♥: 大爱心 + 8 个小爱心/星星散开, ♥ 弹性放大。 切换 x1/x2/x3: 列表缩放淡入。 下载页: `OrbView` (漂浮色球+旋转环+呼吸 ✦) + `GradientBar` (缓动进度+流光, 测速时不定进度); 页面淡入淡出。
+- 新图标 (渐变底 + 星)。 版本 2.1.0 (versionCode 21)。
+- 新增文件: `Shimmer.java OrbView.java GradientBar.java PulseDot.java`。
+## 验证状态
+- 只验证了编译/apksigner/aapt; 没有真 Android 设备 (沙箱无模拟器)。请用户反馈, 先看 `adb logcat -s animit AndroidRuntime`。

@@ -1,12 +1,11 @@
-# todo.md (animit app, #4)
-- [x] setup.sh / Tailscale / Mac / dev / 真机连通 (沙箱 #4 也已重连)
-- [x] Android 极简工具链 + 初版 APK + 仓库 hyarto/animit (public) + release v0.1.0
-- [x] **TAEF2 decoder -> QNN V75** (3.2 ms, PSNR 60.3 dB), 接入 App (NPU 优先, LiteRT CPU 回退)
-- [x] UI 重做: 深色卡片、骨架屏、x1/x2/x3 版面 + 双指缩放、全屏查看器
-- [x] 点赞 + 喜好学习 (可在设置里关闭/清除)
-- [x] 设置: 模型、风格、版面、gh-proxy 镜像测速/选择、喜好管理
-- [x] 构建 v0.2.0 APK, 发布 release
-- [ ] 真 Android 机验证 (FastRPC/ADSP_LIBRARY_PATH/libcdsprpc); UI 在真机上的细节调整
+# todo.md (animit app, #5)
+- [x] setup.sh / Tailscale / Mac / dev / 真机连通 (沙箱 #5 重连)
+- [x] Android 极简工具链 + 初版 APK + 仓库 hyarto/animit (public) + release v0.1.0 / v0.2.0
+- [x] TAEF2 decoder -> QNN V75 (3.2 ms), 接入 App (NPU 优先, LiteRT CPU 回退)
+- [x] UI: 卡片、骨架、x1/x2/x3、全屏查看器、点赞 + 喜好学习、镜像测速
+- [x] **v2.1.0**: 修复加载闪烁 (幂等 bind + Shimmer), 大量动画, UI 美化, 新图标
+- [x] keystore + 密码入库 (keystore/), build_apk.sh 默认用它; Mac 备份已补
+- [x] 构建 v2.1.0 APK 并发布 release
+- [ ] 真 Android 机验证 (FastRPC/ADSP_LIBRARY_PATH/libcdsprpc); UI 动画在真机上的细节/性能反馈
 - [ ] (可选) 非 V75 SoC: 对应 SoC 的 ctx; tflite(GPU) 回退
-- [ ] (可选) VAE ctx 也上传到 prerelease (已作为 release 资产) / 加进 manifest
 - [ ] (可选) 多 prompt 质量验证、cfg12 与 VAE 流水线并行、锁定属性 UI、变体(同条件多种子)

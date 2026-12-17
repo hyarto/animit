@@ -9,7 +9,7 @@ rm -rf build/apk build/classes build/res.zip; mkdir -p build/apk build/classes
 # resources + manifest + assets
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -I $AJ --manifest AndroidManifest.xml -A assets -R build/res.zip --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 2 --version-name 0.2.0 -o build/base.apk
+  --version-code 21 --version-name 2.1.0 -o build/base.apk
 # java -> dex
 CP=$AJ:$DEPS/x1/classes.jar:$DEPS/x2/classes.jar
 javac --release 11 -Xlint:-options -cp $CP -d build/classes $(find src -name '*.java')
@@ -23,8 +23,9 @@ cp $DEPS/x1/jni/arm64-v8a/libtensorflowlite_jni.so $L/
 cp build/base.apk build/unsigned.apk
 (cd build/apk && zip -qr ../unsigned.apk classes.dex lib)
 $BT/zipalign -f -p 4 build/unsigned.apk build/aligned.apk
-KS=${KEYSTORE:-$HOME/.animit-debug.keystore}
-[ -f $KS ] || keytool -genkeypair -keystore $KS -storepass android -keypass android -alias animit -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=animit"
-$BT/apksigner sign --ks $KS --ks-pass pass:android --key-pass pass:android --out build/animit.apk build/aligned.apk
+# signing key: committed in ../keystore (password in keystore.properties) so every build / machine signs with the SAME key
+KS=${KEYSTORE:-../keystore/animit-debug.keystore}; KPW=${KEYSTORE_PASS:-android}
+[ -f "$KS" ] || { echo "keystore $KS missing"; exit 1; }
+$BT/apksigner sign --ks $KS --ks-pass pass:$KPW --key-pass pass:$KPW --ks-key-alias animit --out build/animit.apk build/aligned.apk
 $BT/apksigner verify --verbose build/animit.apk | head -5
 ls -la build/animit.apk

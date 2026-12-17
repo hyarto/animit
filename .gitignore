@@ -4,6 +4,5 @@ app/build/
 t/
 setup.sh
 manifest*.json
-*.keystore
 *.part
 install_android.log
