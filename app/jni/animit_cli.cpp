@@ -31,13 +31,14 @@ int main(int argc, char** argv) {
   int gi[3] = {0, 0, 0}, li[15] = {0};
   for (size_t i = 0; i < g.size() && i < 3; i++) gi[i] = (int)g[i];
   for (size_t i = 0; i < l.size() && i < 15; i++) li[i] = (int)l[i];
-  std::vector<float> lat(animit::kLatN);
+  const auto& sh = animit::shape(e);
+  std::vector<float> lat(sh.latN());
   for (long long s : csv(seeds)) {
     animit::Stats st; err = animit::generate(e, (uint64_t)s, gi, li, lat.data(), &st);
     if (!err.empty()) { fprintf(stderr, "generate failed: %s\n", err.c_str()); return 4; }
     std::string p = out + std::to_string(s) + ".nhwc"; FILE* f = fopen(p.c_str(), "wb"); fwrite(lat.data(), 4, lat.size(), f); fclose(f);
     if (!vae.empty()) {
-      std::vector<int> px(animit::kImgH * animit::kImgW); double vms = 0; err = animit::decodeLast(e, px.data(), &vms);
+      std::vector<int> px(sh.imgN()); double vms = 0; err = animit::decodeLast(e, px.data(), &vms);
       if (!err.empty()) { fprintf(stderr, "decode failed: %s\n", err.c_str()); return 6; }
       std::string pp = out + std::to_string(s) + ".argb"; FILE* ff = fopen(pp.c_str(), "wb"); fwrite(px.data(), 4, px.size(), ff); fclose(ff);
       printf("  vae npu %.2f ms -> %s\n", vms, pp.c_str());

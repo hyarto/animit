@@ -85,7 +85,7 @@ std::vector<float> readFloats(const std::string& path, size_t n) {
 }
 
 // ---- conditioning (host fp32), identical to tools/dit_run.cpp ------------------------------------------------------
-constexpr int CD = 640, TD = 256, GD = kGlobalFields * kGlobalPad;
+constexpr int CD = 640, TD = 256;
 inline float siluf(float x) { return x / (1.0f + expf(-x)); }
 void timeFeatures(float v, float* out) {
   const int half = TD / 2;
@@ -101,9 +101,9 @@ void mlp2(const float* p, const float* feat, float* out) {
   linearF(W1, b1, h.data(), CD, CD, out);
 }
 // global projection does not depend on the step: computed once per image
-void globalProj(const std::vector<float>& P, const float* gOne, float* g) {
+void globalProj(const std::vector<float>& P, const float* gOne, int gd, float* g) {
   size_t mlp = (size_t)CD * TD + CD + (size_t)CD * CD + CD;
-  linearF(P.data() + 2 * mlp, nullptr, gOne, GD, CD, g);
+  linearF(P.data() + 2 * mlp, nullptr, gOne, gd, CD, g);
 }
 void computeCond(const std::vector<float>& P, float t, float dt, const float* g, float* cond) {
   std::vector<float> tf(TD), sf(TD), a(CD), b(CD);
@@ -142,6 +142,7 @@ class Engine {
   Model dit, vae; bool vaeLoaded = false; std::vector<float> lastLat;   // lastLat = final DiT latent, NCHW
   TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr;
   std::vector<float> condW, vbias; int steps = 6; bool loaded = false;
+  Shape sh;
 
   void check(Qnn_ErrorHandle_t e, const char* what) { if (e != QNN_SUCCESS) fail("%s failed: 0x%lx", what, (unsigned long)e); }
 
@@ -243,7 +244,8 @@ class Engine {
   void bindDit() {
     auto find = [&](const char* n) -> TensorIO* { for (auto& t : dit.in) if (t.name == n) return &t; fail("graph has no input '%s'", n); };
     X = find("x"); COND = find("cond"); LOCAL = find("local_onehot"); V = &dit.out[0];
-    if (X->n != (size_t)kLatN || COND->n != (size_t)CD || LOCAL->n != (size_t)(kLocalFields * kLocalPad) || V->n != (size_t)kLatN) fail("unexpected graph I/O sizes");
+    if (X->n != (size_t)sh.latN() || COND->n != (size_t)CD || LOCAL->n != (size_t)sh.lDim() || V->n != (size_t)sh.latN())
+      fail("unexpected graph I/O sizes (X=%zu, COND=%zu, LOCAL=%zu, V=%zu)", X->n, COND->n, LOCAL->n, V->n);
     loaded = true;
   }
 
@@ -276,11 +278,13 @@ Engine* create(const std::string& libDir, std::string& err) {
   err.clear(); return e.release();
 }
 
-std::string load(Engine* e, const std::string& ctx, const std::string& cond, const std::string& vbias, int steps) {
+std::string load(Engine* e, const std::string& ctx, const std::string& cond, const std::string& vbias, int steps, const Shape& sh) {
   try {
+    e->sh = sh;
+    e->loaded = false;
     size_t mlp = (size_t)CD * TD + CD + (size_t)CD * CD + CD;
-    e->condW = readFloats(cond, 2 * mlp + (size_t)CD * GD);
-    e->vbias = readFloats(vbias, kLatN);
+    e->condW = readFloats(cond, 2 * mlp + (size_t)CD * sh.gDim());
+    e->vbias = readFloats(vbias, sh.latN());
     e->steps = steps;
     e->loadModel(e->dit, ctx); e->bindDit();
     // warm-up (the first execute maps the weights)
@@ -294,13 +298,15 @@ std::string load(Engine* e, const std::string& ctx, const std::string& cond, con
 std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st) {
   try {
     if (!e->loaded) fail("model not loaded");
+    const Shape& sh = e->sh;
+    const int latN = sh.latN();
     auto t0 = Clock::now(); double npu = 0, host = 0;
     e->perfBurst(true);
-    std::vector<float> gOne(GD, 0.f), g(CD);
-    for (int i = 0; i < kGlobalFields; i++) { int id = gids[i]; if (id < 0 || id >= kGlobalPad) id = 0; gOne[i * kGlobalPad + id] = 1.f; }
+    std::vector<float> gOne(sh.gDim(), 0.f), g(CD);
+    for (int i = 0; i < sh.gFields; i++) { int id = gids[i]; if (id < 0 || id >= sh.gPad) id = 0; gOne[i * sh.gPad + id] = 1.f; }
     std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
-    for (int i = 0; i < kLocalFields; i++) { int id = lids[i]; if (id < 0 || id >= kLocalPad) id = 0; e->LOCAL->host[i * kLocalPad + id] = 1.f; }
-    globalProj(e->condW, gOne.data(), g.data());
+    for (int i = 0; i < sh.lFields; i++) { int id = lids[i]; if (id < 0 || id >= sh.lPad) id = 0; e->LOCAL->host[i * sh.lPad + id] = 1.f; }
+    globalProj(e->condW, gOne.data(), sh.gDim(), g.data());
     Rng rng{seed * 0x2545F4914F6CDD1Dull + 12345};
     rng.normals(e->X->host.data(), e->X->n);
     const int S = e->steps; const float shift = 3.0f;
@@ -313,9 +319,9 @@ std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids,
       for (size_t k = 0; k < e->X->n; k++) x[k] -= dt * (v[k] + vb[k]);
     }
     const float* x = e->X->host.data();     // NCHW -> NHWC
-    e->lastLat.assign(x, x + kLatN);
-    for (int c = 0; c < kLatC; c++) for (int h = 0; h < kLatH; h++) for (int w = 0; w < kLatW; w++)
-      outNHWC[(h * kLatW + w) * kLatC + c] = x[(c * kLatH + h) * kLatW + w];
+    e->lastLat.assign(x, x + latN);
+    for (int c = 0; c < kLatC; c++) for (int h = 0; h < sh.latH; h++) for (int w = 0; w < sh.latW; w++)
+      outNHWC[(h * sh.latW + w) * kLatC + c] = x[(c * sh.latH + h) * sh.latW + w];
     if (st) { st->npuMs = npu; st->hostMs = host; st->totalMs = msSince(t0); st->steps = S; }
     return "";
   } catch (const std::exception& ex) { return ex.what(); }
@@ -323,10 +329,12 @@ std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids,
 
 std::string loadVae(Engine* e, const std::string& ctx) {
   try {
+    e->vaeLoaded = false;
     e->loadModel(e->vae, ctx);
     auto find = [&](const char* n) -> TensorIO* { for (auto& t : e->vae.in) if (t.name == n) return &t; fail("vae graph has no input '%s'", n); };
     TensorIO* lat = find("lat");
-    if (lat->n != (size_t)kLatN || e->vae.out.size() != 1 || e->vae.out[0].n != (size_t)(3 * kImgH * kImgW)) fail("unexpected VAE graph I/O sizes");
+    if (lat->n != (size_t)e->sh.latN() || e->vae.out.size() != 1 || e->vae.out[0].n != (size_t)(3 * e->sh.imgN()))
+      fail("unexpected VAE graph I/O sizes (lat=%zu, out=%zu)", lat->n, e->vae.out.empty() ? 0 : e->vae.out[0].n);
     std::fill(lat->host.begin(), lat->host.end(), 0.f);
     e->perfBurst(true); e->execOnce(e->vae); e->execOnce(e->vae);
     e->vaeLoaded = true;
@@ -336,11 +344,12 @@ std::string loadVae(Engine* e, const std::string& ctx) {
 
 std::string decodeLast(Engine* e, int* argb, double* ms) {
   try {
-    if (!e->vaeLoaded || e->lastLat.size() != (size_t)kLatN) fail("VAE not loaded / no latent");
+    const Shape& sh = e->sh;
+    if (!e->vaeLoaded || e->lastLat.size() != (size_t)sh.latN()) fail("VAE not loaded / no latent");
     TensorIO* lat = nullptr; for (auto& t : e->vae.in) if (t.name == "lat") lat = &t;
-    memcpy(lat->host.data(), e->lastLat.data(), kLatN * sizeof(float));
+    memcpy(lat->host.data(), e->lastLat.data(), sh.latN() * sizeof(float));
     double t = e->execOnce(e->vae);
-    const float* o = e->vae.out[0].host.data(); const size_t pl = (size_t)kImgH * kImgW;   // planar RGB -> packed ARGB
+    const float* o = e->vae.out[0].host.data(); const size_t pl = (size_t)sh.imgN();   // planar RGB -> packed ARGB
     auto q = [](float v) { int x = (int)((v + 1.f) * 127.5f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
     for (size_t i = 0; i < pl; i++) argb[i] = (int)(0xFF000000u | (q(o[i]) << 16) | (q(o[pl + i]) << 8) | q(o[2 * pl + i]));
     if (ms) *ms = t;
@@ -348,6 +357,7 @@ std::string decodeLast(Engine* e, int* argb, double* ms) {
   } catch (const std::exception& ex) { return ex.what(); }
 }
 
+const Shape& shape(const Engine* e) { return e->sh; }
 void setPerf(Engine* e, bool burst) { if (e) e->perfBurst(burst); }
 void destroy(Engine* e) { delete e; }
 

@@ -19,14 +19,16 @@ final class Generator extends Thread {
         void onError(String e);
     }
 
-    private final Context ctx; private final ModelStore.Spec spec; private final Schema schema; private final Taste taste; private final int style;
+    private final Context ctx; private final ModelStore.Feed feed; private final ModelStore.Spec spec;
+    private final Schema schema; private final Taste taste; private final int style;
     private final Listener lis; private final Generator prev;
     private final Object lock = new Object();
     private int wanted = 0, produced = 0; private boolean paused = false, stop = false;
 
-    Generator(Context c, ModelStore.Spec spec, Schema schema, Taste taste, int style, Listener l, Generator prev) {
+    Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, Listener l, Generator prev) {
         super("animit-gen");
-        this.ctx = c.getApplicationContext(); this.spec = spec; this.schema = schema; this.taste = taste; this.style = style; this.lis = l; this.prev = prev;
+        this.ctx = c.getApplicationContext(); this.feed = feed; this.spec = spec;
+        this.schema = schema; this.taste = taste; this.style = style; this.lis = l; this.prev = prev;
     }
 
     void want(int n) { synchronized (lock) { if (n > wanted) { wanted = n; lock.notifyAll(); } } }
@@ -41,24 +43,28 @@ final class Generator extends Thread {
             String[] err = new String[1];
             h = Native.create(ctx.getApplicationInfo().nativeLibraryDir, err);
             if (h == 0) { lis.onError("QNN init failed: " + err[0]); return; }
-            lis.onStatus("Loading " + spec.label + "\u2026");
+            lis.onStatus("Loading " + feed.label + " " + spec.label + "\u2026");
             long t0 = System.nanoTime();
             String e = Native.load(h, ModelStore.file(ctx, spec.ctx).getPath(), ModelStore.file(ctx, spec.cond).getPath(),
-                    ModelStore.file(ctx, spec.vbias).getPath(), spec.steps);
+                    ModelStore.file(ctx, spec.vbias).getPath(), spec.steps,
+                    feed.latH, feed.latW, feed.imgH, feed.imgW, feed.gFields, feed.gPad, feed.lFields, feed.lPad);
             if (e != null) { lis.onError("Model load failed: " + e); return; }
             boolean npuVae = false; String vaeNote;
             try {
-                String ve = Native.loadVae(h, ModelStore.vaeCtx(ctx).getPath());
+                String ve = Native.loadVae(h, ModelStore.vaeCtx(ctx, feed.vaeAsset).getPath());
                 npuVae = ve == null; vaeNote = npuVae ? "VAE on NPU" : "VAE NPU failed (" + ve + ")";
             } catch (Throwable t) { vaeNote = "VAE NPU failed (" + t + ")"; }
-            if (!npuVae) dec = new Decoder(ctx);       // LiteRT CPU fallback
-            lis.onStatus(String.format("%s ready (%.1fs) \u00b7 %s", spec.label, (System.nanoTime() - t0) / 1e9, vaeNote));
+            if (!npuVae) {
+                if (feed.cpuVaeFallback) dec = new Decoder(ctx);       // LiteRT CPU fallback (anime only)
+                else { lis.onError(vaeNote); return; }
+            }
+            lis.onStatus(String.format("%s \u00b7 %s ready (%.1fs) \u00b7 %s", feed.label, spec.label, (System.nanoTime() - t0) / 1e9, vaeNote));
 
             Random rnd = new Random(System.nanoTime());
-            float[] lat = new float[36 * 24 * 32]; double[] st = new double[3], vm = new double[1];
-            int[] px = new int[Native.IMG_H * Native.IMG_W];
+            float[] lat = new float[feed.latN()]; double[] st = new double[3], vm = new double[1];
+            int[] px = new int[feed.imgN()];
             File dir = new File(ctx.getCacheDir(), "feed"); dir.mkdirs();
-            String tag = Long.toHexString(System.nanoTime());
+            String tag = feed.id + "_" + Long.toHexString(System.nanoTime());
             while (true) {
                 synchronized (lock) {
                     boolean idled = false;
@@ -79,7 +85,7 @@ final class Generator extends Thread {
                 if (npuVae) {
                     String de = Native.decodeLast(h, px, vm);
                     if (de != null) { lis.onError("VAE failed: " + de); return; }
-                    it.bmp = Bitmap.createBitmap(px, Native.IMG_W, Native.IMG_H, Bitmap.Config.ARGB_8888);
+                    it.bmp = Bitmap.createBitmap(px, feed.imgW, feed.imgH, Bitmap.Config.ARGB_8888);
                     vae = String.format("VAE %.1f ms (NPU)", vm[0]);
                 } else {
                     it.bmp = dec.decode(lat);

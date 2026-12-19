@@ -10,16 +10,20 @@ import java.util.Collections;
 import java.util.Random;
 
 /**
- * Learns what the user likes (like the Legit web demo): every liked image adds +1 to the score of each attribute value it was
- * generated with (older likes decay 3 % per new like).  New images are then sampled with probability ~ exp(0.9 * score) per field,
- * keeping 25 % pure exploration so the feed never collapses.  Optional local fields are also switched on/off according to how often
- * the liked images had them.  Everything is persisted in SharedPreferences and can be wiped from Settings.
+ * Learns what the user likes per feed: every liked image adds +1 to the score of each attribute value it was generated with
+ * (older likes decay 3 % per new like). New images are sampled with probability ~ exp(0.9 * score) per field, keeping 25 %
+ * pure exploration. Persisted per feed in SharedPreferences.
  */
 final class Taste {
-    private final Schema s; private final SharedPreferences sp;
+    private final Schema s; private final SharedPreferences sp; private final String key;
     private float[][] g, l; private float[] lp; private float mass; private int likes; private boolean enabled;
 
-    Taste(Schema s, SharedPreferences sp) { this.s = s; this.sp = sp; enabled = sp.getBoolean("taste_on", true); alloc(); load(); }
+    Taste(Schema s, SharedPreferences sp, String feedId) {
+        this.s = s; this.sp = sp;
+        this.key = "anime".equals(feedId) ? "taste" : "taste_" + feedId;
+        enabled = sp.getBoolean("taste_on", true);
+        alloc(); load();
+    }
 
     private void alloc() {
         g = new float[s.gFields.length][]; l = new float[s.lFields.length][];
@@ -30,7 +34,7 @@ final class Taste {
 
     private void load() {
         try {
-            String js = sp.getString("taste", null); if (js == null) return;
+            String js = sp.getString(key, null); if (js == null) return;
             JSONObject o = new JSONObject(js);
             JSONArray ga = o.getJSONArray("g"), la = o.getJSONArray("l"), pa = o.getJSONArray("lp");
             if (ga.length() != g.length || la.length() != l.length) return;
@@ -49,7 +53,7 @@ final class Taste {
             for (float[] f : l) { JSONArray a = new JSONArray(); for (float v : f) a.put(Math.round(v * 1000) / 1000.0); la.put(a); }
             for (float v : lp) pa.put(Math.round(v * 1000) / 1000.0);
             o.put("g", ga).put("l", la).put("lp", pa).put("mass", mass).put("likes", likes);
-            sp.edit().putString("taste", o.toString()).apply();
+            sp.edit().putString(key, o.toString()).apply();
         } catch (Exception ignored) { }
     }
 
@@ -58,7 +62,7 @@ final class Taste {
     synchronized int likes() { return likes; }
     synchronized boolean active() { return enabled && likes >= 2; }
 
-    synchronized void clear() { alloc(); sp.edit().remove("taste").apply(); }
+    synchronized void clear() { alloc(); sp.edit().remove(key).apply(); }
 
     /** add = true: the user liked this item; false: un-like (undo). */
     synchronized void like(int[] gi, int[] li, boolean add) {
@@ -88,7 +92,7 @@ final class Taste {
         if (!active()) return a;
         for (int i = 0; i < a.length; i++) {
             String f = s.gFields[i];
-            if (f.equals("domain") || (f.equals("anime_style") && style > 0) || r.nextFloat() < 0.25f) continue;
+            if (f.equals("domain") || (s.styleField != null && f.equals(s.styleField) && style > 0) || r.nextFloat() < 0.25f) continue;
             a[i] = 1 + pick(g[i], r);
         }
         return a;

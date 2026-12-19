@@ -7,14 +7,14 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 
 /** Model files (QNN V75 context + host cond weights + velocity bias) living in getExternalFilesDir/models. */
 final class ModelStore {
-    static final String BASE = "https://github.com/hyarto/Legit-DiT-LiteRT/releases/download/v0.1.0-pre/";
+    static final String BASE_ANIME = "https://github.com/hyarto/Legit-DiT-LiteRT/releases/download/v0.1.0-pre/";
+    static final String BASE_PORTRAIT = "https://github.com/hyarto/animit/releases/download/v2.2.0/";
 
     static final class File3 {
         final String name; final long size; final String sha;
@@ -22,21 +22,61 @@ final class ModelStore {
     }
 
     static final class Spec {
-        final String label; final int steps; final File3 ctx, cond, vbias;
-        Spec(String l, int s, File3 c, File3 d, File3 v) { label = l; steps = s; ctx = c; cond = d; vbias = v; }
+        final String label, baseUrl, sourceNote; final int steps; final File3 ctx, cond, vbias;
+        Spec(String l, int s, String base, String src, File3 c, File3 d, File3 v) {
+            label = l; steps = s; baseUrl = base; sourceNote = src; ctx = c; cond = d; vbias = v;
+        }
         File3[] files() { return new File3[]{vbias, cond, ctx}; }
         long totalBytes() { return ctx.size + cond.size + vbias.size; }
     }
 
-    static final Spec CFG6 = new Spec("cfg6 \u00b7 6 steps (fast)", 6,
+    static final class Feed {
+        final String id, label, subtitle, dimsNote, attrAsset, vaeAsset, styleField;
+        final int latH, latW, imgH, imgW, gFields, gPad, lFields, lPad;
+        final boolean cpuVaeFallback;
+        final Spec[] specs;
+        Feed(String id, String label, String subtitle, String dimsNote, String attrAsset, String vaeAsset, String styleField,
+             int latH, int latW, int imgH, int imgW, int gFields, int gPad, int lFields, int lPad,
+             boolean cpuVaeFallback, Spec[] specs) {
+            this.id = id; this.label = label; this.subtitle = subtitle; this.dimsNote = dimsNote;
+            this.attrAsset = attrAsset; this.vaeAsset = vaeAsset; this.styleField = styleField;
+            this.latH = latH; this.latW = latW; this.imgH = imgH; this.imgW = imgW;
+            this.gFields = gFields; this.gPad = gPad; this.lFields = lFields; this.lPad = lPad;
+            this.cpuVaeFallback = cpuVaeFallback; this.specs = specs;
+        }
+        float aspect() { return (float) imgH / imgW; }
+        int latN() { return 32 * latH * latW; }
+        int imgN() { return imgH * imgW; }
+    }
+
+    static final Spec ANIME_CFG6 = new Spec("cfg6 \u00b7 6 steps (fast)", 6, BASE_ANIME, "Legit-DiT-LiteRT prerelease",
             new File3("legit-dit-anime-vinca-cfg6.v75.ctx.bin", 366145536L, "0a17cbe48ab082e76e38a4e56b8ac8f46b08ad03b3844e0463b146eb586c75a7"),
             new File3("legit-dit-anime-vinca-cfg6.v75.cond.bin", 5711360L, "f925e852ff0122203677cb168949ec31cda596c4957757f1ec58f540902c51ba"),
             new File3("legit-dit-anime-vinca-cfg6.v75.vbias.bin", 110592L, "f3fc4677f6894221f533229cc8ada5aff41e65abf3d98f6e97b61277357259da"));
-    static final Spec CFG12 = new Spec("cfg12 \u00b7 12 steps (quality)", 12,
+    static final Spec ANIME_CFG12 = new Spec("cfg12 \u00b7 12 steps (quality)", 12, BASE_ANIME, "Legit-DiT-LiteRT prerelease",
             new File3("legit-dit-anime-vinca-cfg12.v75.ctx.bin", 366145536L, "93fbdac7a11623f8e0910014789ab940a1445719565cb3886821525a09935c0b"),
             new File3("legit-dit-anime-vinca-cfg12.v75.cond.bin", 5711360L, "3f8dc878d3f4d0b3f3891235f5bd5a1db7f4d476f2f9004a7ad990fb6eac5a5c"),
             new File3("legit-dit-anime-vinca-cfg12.v75.vbias.bin", 110592L, "fb88281286d0da84fb6266ae3b37c1428c687ad60887eeb7955a33c69336e5f4"));
-    static final Spec[] ALL = {CFG6, CFG12};
+
+    static final Spec PORTRAIT_CFG12 = new Spec("cfg12 \u00b7 12 steps", 12, BASE_PORTRAIT, "Animit v2.2.0 release",
+            new File3("portrait-vinca-cfg12.v75.ctx.bin", 371249152L, "3f002ae5a6de3842155c4148d87f6a974effa6d1dfbf36e23ec21bff24265fb0"),
+            new File3("portrait-vinca-cfg12.v75.cond.bin", 4792320L, "714d5bd754ece3cd878a49139ccb5bb8666da60859a63e96b7da27a0b8176a54"),
+            new File3("portrait-vinca-cfg12.v75.vbias.bin", 262144L, "25724b3243b523bb6d071ddcb38fa33d2c94d88117ee274cf6a29a75e5d30d5f"));
+
+    static final Feed ANIME = new Feed("anime", "Anime", "endless anime \u00b7 generated on your NPU", "192\u00d7288 \u00b7 cfg6 / cfg12",
+            "attributes-anime.json", "taef2_v75.ctx.bin", "anime_style",
+            36, 24, 288, 192, 3, 145, 15, 85, true, new Spec[]{ANIME_CFG6, ANIME_CFG12});
+
+    static final Feed PORTRAIT = new Feed("portrait", "Portrait", "endless portrait \u00b7 generated on your NPU", "256\u00d7512 \u00b7 cfg12",
+            "attributes-portrait.json", "taef2_portrait_v75.ctx.bin", null,
+            64, 32, 512, 256, 4, 19, 6, 301, false, new Spec[]{PORTRAIT_CFG12});
+
+    static final Feed[] FEEDS = {ANIME, PORTRAIT};
+
+    static Feed feedById(String id) {
+        if (id != null) for (Feed f : FEEDS) if (f.id.equals(id)) return f;
+        return ANIME;
+    }
 
     interface Progress { void onProgress(long done, long total); }
 
@@ -67,7 +107,7 @@ final class ModelStore {
             if (have < f.size) {
                 IOException last = null;
                 for (String pre : prefixes) {
-                    try { fetch(pre + BASE + f.name, part, f, base, total, p, cancel); last = null; break; }
+                    try { fetch(pre + s.baseUrl + f.name, part, f, base, total, p, cancel); last = null; break; }
                     catch (IOException e) { last = e; if (cancel.get()) throw e; }
                 }
                 if (last != null) throw last;
@@ -103,13 +143,13 @@ final class ModelStore {
         } finally { con.disconnect(); }
     }
 
-    /** the TAEF2 decoder QNN context ships inside the APK; copy it to files/ once (QNN loads it from a path) */
-    static File vaeCtx(Context c) throws IOException {
-        File out = new File(c.getFilesDir(), "taef2_v75.ctx.bin");
+    /** Per-feed TAEF2 decoder QNN context ships inside the APK; copy it to files/ once (QNN loads it from a path). */
+    static File vaeCtx(Context c, String assetName) throws IOException {
+        File out = new File(c.getFilesDir(), assetName);
         long upd = 0;
         try { upd = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime; } catch (Exception ignored) { }
         if (out.isFile() && out.length() > 0 && out.lastModified() >= upd) return out;
-        try (java.io.InputStream is = c.getAssets().open("taef2_v75.ctx.bin")) {
+        try (InputStream is = c.getAssets().open(assetName)) {
             File tmp = new File(out.getPath() + ".tmp");
             try (FileOutputStream os = new FileOutputStream(tmp)) { byte[] b = new byte[1 << 16]; int n; while ((n = is.read(b)) > 0) os.write(b, 0, n); }
             out.delete();

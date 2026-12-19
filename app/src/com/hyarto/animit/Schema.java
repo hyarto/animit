@@ -9,12 +9,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 
-/** Attribute vocabulary (attributes-anime.json): fields sorted alphabetically, values numbered from 1, 0 = not set. */
+/** Attribute vocabulary (attributes-*.json): fields sorted alphabetically, values numbered from 1, 0 = not set. */
 final class Schema {
     final String[] gFields, lFields;
     final String[][] gVals, lVals;
+    final String styleField;
 
-    Schema(String json) throws JSONException {
+    Schema(String json, String styleField) throws JSONException {
+        this.styleField = styleField;
         JSONObject root = new JSONObject(json);
         JSONObject g = root.getJSONObject("global"), l = root.getJSONObject("local");
         gFields = sortedKeys(g); lFields = sortedKeys(l);
@@ -41,7 +43,8 @@ final class Schema {
     int globalIndex(String field) { for (int i = 0; i < gFields.length; i++) if (gFields[i].equals(field)) return i; return -1; }
     int localIndex(String field) { for (int i = 0; i < lFields.length; i++) if (lFields[i].equals(field)) return i; return -1; }
 
-    String[] styles() { return gVals[globalIndex("anime_style")]; }
+    boolean hasStyles() { return styleField != null && globalIndex(styleField) >= 0; }
+    String[] styles() { int i = styleField == null ? -1 : globalIndex(styleField); return i >= 0 ? gVals[i] : new String[0]; }
 
     /** style: 0 = random, else 1-based vocabulary id */
     int[] randomGlobal(Random r, int style) {
@@ -49,7 +52,7 @@ final class Schema {
         for (int i = 0; i < g.length; i++) {
             String f = gFields[i];
             if (f.equals("domain")) g[i] = 1;
-            else if (f.equals("anime_style") && style > 0) g[i] = style;
+            else if (styleField != null && f.equals(styleField) && style > 0) g[i] = style;
             else g[i] = 1 + r.nextInt(gVals[i].length);
         }
         return g;
@@ -58,6 +61,7 @@ final class Schema {
     static float baseP(String f) { return f.equals("anime_eyewear") ? 0.2f : 0.55f; }
 
     static boolean always(String f) {
+        if (!f.startsWith("anime_")) return true;
         switch (f) {
             case "anime_hair_color": case "anime_hair_style": case "anime_eye_color": case "anime_expression":
             case "anime_view": case "anime_outfit_color": case "anime_skin_tone": return true;
@@ -79,7 +83,17 @@ final class Schema {
     String caption(int[] g, int[] l) {
         StringBuilder sb = new StringBuilder();
         int si = globalIndex("anime_style"), oi = globalIndex("anime_outfit");
-        sb.append(pretty(gVals[si][g[si] - 1])).append(" \u00b7 ").append(pretty(gVals[oi][g[oi] - 1])).append('\n');
+        if (si >= 0 && oi >= 0) {
+            sb.append(pretty(gVals[si][g[si] - 1])).append(" \u00b7 ").append(pretty(gVals[oi][g[oi] - 1])).append('\n');
+        } else {
+            boolean firstG = true;
+            for (int i = 0; i < gFields.length; i++) {
+                if ("domain".equals(gFields[i]) || g[i] <= 0) continue;
+                if (!firstG) sb.append(" \u00b7 ");
+                sb.append(pretty(gVals[i][g[i] - 1])); firstG = false;
+            }
+            if (!firstG) sb.append('\n');
+        }
         boolean first = true;
         for (int i = 0; i < lFields.length; i++) {
             if (l[i] == 0) continue;

@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ArrayList<Generator.Item> items = new ArrayList<>();
+    private ModelStore.Feed feed;
     private Schema schema; private Taste taste;
     private SharedPreferences prefs;
     private int modelIdx, styleIdx, cols;            // styleIdx 0 = random
@@ -67,7 +68,7 @@ public class MainActivity extends Activity {
 
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
-    private TextView status, modelChip, styleChip, tasteChip, layoutBtn, titleView; private PulseDot statusDot;
+    private TextView status, feedChip, modelChip, styleChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
     private final ExecutorService decodePool = Executors.newFixedThreadPool(2);
     private static final Object PLACEHOLDER = new Object();
     private LinearLayout setupPanel; private TextView setupText; private GradientBar setupBar; private TextView setupBtn; private OrbView orb;
@@ -85,12 +86,8 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         dp = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("animit", MODE_PRIVATE);
-        modelIdx = Math.min(prefs.getInt("model", 0), ModelStore.ALL.length - 1);
-        styleIdx = prefs.getInt("style", 0);
         cols = Math.max(1, Math.min(3, prefs.getInt("cols", 2)));
-        try { schema = new Schema(readAsset("attributes-anime.json")); } catch (Exception e) { throw new RuntimeException(e); }
-        taste = new Taste(schema, prefs);
-        if (styleIdx > schema.styles().length) styleIdx = 0;
+        loadFeedState(ModelStore.feedById(prefs.getString("feed", "anime")));
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector d) { pinchAcc = 1f; return true; }
@@ -101,6 +98,18 @@ public class MainActivity extends Activity {
         });
         buildUi();
         startOrSetup();
+    }
+
+    private String modelPrefKey(ModelStore.Feed f) { return "anime".equals(f.id) ? "model" : "model_" + f.id; }
+    private String stylePrefKey(ModelStore.Feed f) { return "anime".equals(f.id) ? "style" : "style_" + f.id; }
+
+    private void loadFeedState(ModelStore.Feed f) {
+        feed = f;
+        modelIdx = Math.max(0, Math.min(prefs.getInt(modelPrefKey(f), 0), f.specs.length - 1));
+        styleIdx = prefs.getInt(stylePrefKey(f), 0);
+        try { schema = new Schema(readAsset(f.attrAsset), f.styleField); } catch (Exception e) { throw new RuntimeException(e); }
+        taste = new Taste(schema, prefs, f.id);
+        if (!schema.hasStyles() || styleIdx > schema.styles().length) styleIdx = 0;
     }
 
     private String readAsset(String n) throws Exception {
@@ -195,8 +204,8 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setPadding(dp(18), dp(8), dp(10), dp(2));
         LinearLayout titles = new LinearLayout(this); titles.setOrientation(LinearLayout.VERTICAL);
         titleView = tv("Animit", 26, TEXT); titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD)); titleView.setLetterSpacing(0.02f);
-        TextView sub = tv("endless anime \u00b7 generated on your NPU", 10.5f, MUTED); sub.setLetterSpacing(0.04f);
-        titles.addView(titleView); titles.addView(sub);
+        subView = tv(feed.subtitle, 10.5f, MUTED); subView.setLetterSpacing(0.04f);
+        titles.addView(titleView); titles.addView(subView);
         bar.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         layoutBtn = pill("", SURFACE2, TEXT, () -> setCols(cols % 3 + 1)); layoutBtn.setTextSize(13);
         bar.addView(layoutBtn, lp(-2, dp(36), 0, 0, 8, 0));
@@ -207,8 +216,9 @@ public class MainActivity extends Activity {
 
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
         LinearLayout chips = new LinearLayout(this); chips.setPadding(dp(12), dp(8), dp(12), dp(6)); chips.setGravity(Gravity.CENTER_VERTICAL);
+        feedChip = pill("", SURFACE, TEXT, this::chooseFeed);
         modelChip = pill("", SURFACE, TEXT, this::chooseModel); styleChip = pill("", SURFACE, TEXT, this::chooseStyle); tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
-        for (TextView c : new TextView[]{modelChip, styleChip, tasteChip}) {
+        for (TextView c : new TextView[]{feedChip, modelChip, styleChip, tasteChip}) {
             c.setTextSize(12); c.setPadding(dp(13), dp(6), dp(13), dp(6));
             GradientDrawable g = rounded(SURFACE, 22); g.setStroke(dp(1), 0x22FFFFFF); c.setBackground(ripple(g, 22));
             chips.addView(c, lp(-2, -2, 0, 0, 8, 0));
@@ -266,11 +276,39 @@ public class MainActivity extends Activity {
     }
 
     private void refreshChips() {
-        modelChip.setText("\u25c8 " + ModelStore.ALL[modelIdx].label.split(" \u00b7 ")[0]);
-        styleChip.setText(styleIdx == 0 ? "\u2726 any style" : "\u2726 " + schema.styles()[styleIdx - 1].replace('_', ' '));
+        subView.setText(feed.subtitle);
+        feedChip.setText("\u25c9 " + feed.label);
+        modelChip.setText("\u25c8 " + feed.specs[modelIdx].label.split(" \u00b7 ")[0]);
+        if (schema.hasStyles()) {
+            styleChip.setVisibility(View.VISIBLE);
+            styleChip.setText(styleIdx == 0 ? "\u2726 any style" : "\u2726 " + schema.styles()[styleIdx - 1].replace('_', ' '));
+        } else {
+            styleChip.setVisibility(View.GONE);
+        }
         int n = taste.likes();
         tasteChip.setText(!taste.enabled() ? "\u2661 taste off" : n == 0 ? "\u2661 like to teach me" : "\u2665 " + n + (taste.active() ? " \u00b7 learning" : " likes"));
         layoutBtn.setText("\u25a6  x" + cols);
+    }
+
+    private void chooseFeed() {
+        String[] names = new String[ModelStore.FEEDS.length]; int cur = 0;
+        for (int i = 0; i < names.length; i++) {
+            ModelStore.Feed f = ModelStore.FEEDS[i];
+            if (f == feed) cur = i;
+            names[i] = f.label + "  (" + f.dimsNote + ")";
+        }
+        new AlertDialog.Builder(this).setTitle("Feed").setSingleChoiceItems(names, cur, (d, w) -> { d.dismiss(); selectFeed(ModelStore.FEEDS[w]); }).show();
+    }
+
+    private void selectFeed(ModelStore.Feed f) {
+        if (f == feed) return;
+        if (downloading) { cancelDl.set(true); downloading = false; }
+        prefs.edit().putString("feed", f.id).apply();
+        loadFeedState(f);
+        refreshChips();
+        adapter = new FeedAdapter(); list.setAdapter(adapter);
+        startOrSetup();
+        if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings();
     }
 
     private void setCols(int c) {
@@ -284,22 +322,23 @@ public class MainActivity extends Activity {
     }
 
     private void chooseModel() {
-        String[] names = new String[ModelStore.ALL.length];
-        for (int i = 0; i < names.length; i++) names[i] = ModelStore.ALL[i].label + (ModelStore.ready(this, ModelStore.ALL[i]) ? "" : "  (download)");
-        new AlertDialog.Builder(this).setTitle("Model").setSingleChoiceItems(names, modelIdx, (d, w) -> { d.dismiss(); selectModel(w); }).show();
+        String[] names = new String[feed.specs.length];
+        for (int i = 0; i < names.length; i++) names[i] = feed.specs[i].label + (ModelStore.ready(this, feed.specs[i]) ? "" : "  (download)");
+        new AlertDialog.Builder(this).setTitle(feed.label + " model").setSingleChoiceItems(names, modelIdx, (d, w) -> { d.dismiss(); selectModel(w); }).show();
     }
 
     private void selectModel(int w) {
         if (w == modelIdx) return;
-        modelIdx = w; prefs.edit().putInt("model", w).apply(); refreshChips(); startOrSetup();
+        modelIdx = w; prefs.edit().putInt(modelPrefKey(feed), w).apply(); refreshChips(); startOrSetup();
     }
 
     private void chooseStyle() {
+        if (!schema.hasStyles()) return;
         String[] st = schema.styles(); String[] names = new String[st.length + 1];
         names[0] = "Any style (random)"; for (int i = 0; i < st.length; i++) names[i + 1] = st[i].replace('_', ' ');
         new AlertDialog.Builder(this).setTitle("Style").setSingleChoiceItems(names, styleIdx, (d, w) -> {
             d.dismiss();
-            if (w != styleIdx) { styleIdx = w; prefs.edit().putInt("style", w).apply(); refreshChips(); startOrSetup(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); }
+            if (w != styleIdx) { styleIdx = w; prefs.edit().putInt(stylePrefKey(feed), w).apply(); refreshChips(); startOrSetup(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); }
         }).show();
     }
 
@@ -310,7 +349,7 @@ public class MainActivity extends Activity {
     }
 
     private void startOrSetup() {
-        ModelStore.Spec spec = ModelStore.ALL[modelIdx];
+        ModelStore.Spec spec = feed.specs[modelIdx];
         stopGenerator();
         items.clear(); adapter.notifyDataSetChanged(); failed = false; setStatus("", 0);
         if (!ModelStore.ready(this, spec)) {
@@ -321,7 +360,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, spec, schema, taste, styleIdx, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -330,11 +369,11 @@ public class MainActivity extends Activity {
         fadeIn(setupPanel);
         setStatus("", 0); orb.setSpinning(downloading);
         long mb = spec.totalBytes() / 1048576;
-        setupText.setText("Animit needs the " + spec.label.split(" \u00b7 ")[0] + " NPU model (\u2248" + mb + " MB, one-time download from the Legit-DiT-LiteRT prerelease).\n\n"
+        setupText.setText("Animit needs the " + feed.label + " " + spec.label.split(" \u00b7 ")[0] + " NPU model (\u2248" + mb + " MB, one-time download from the " + spec.sourceNote + ").\n\n"
                 + "Qualcomm Snapdragon 8 Gen 3 (Hexagon V75) required.\nMirror: " + Mirrors.label(prefs) + "\nYou can also adb-push the files to:\n" + ModelStore.dir(this));
         setupBar.setProgress(0);
         setupBtn.setEnabled(!downloading);
-        setupBtn.setText(downloading ? "Downloading\u2026" : "Download " + spec.label.split(" \u00b7 ")[0]);
+        setupBtn.setText(downloading ? "Downloading\u2026" : "Download " + feed.label + " " + spec.label.split(" \u00b7 ")[0]);
         setupBtn.setOnClickListener(v -> startDownload(spec));
     }
 
@@ -345,7 +384,7 @@ public class MainActivity extends Activity {
             try {
                 if (Mirrors.mode(prefs).equals("auto") && !Mirrors.tested(prefs)) {
                     ui.post(() -> { setupBar.setProgress(-1); setupText.setText("Testing download mirrors\u2026"); });
-                    Mirrors.test(prefs, ModelStore.BASE + ModelStore.CFG6.cond.name, (r, d, t) -> ui.post(() ->
+                    Mirrors.test(prefs, spec.baseUrl + spec.cond.name, (r, d, t) -> ui.post(() ->
                             setupText.setText("Testing download mirrors\u2026 " + d + "/" + t + "\n" + Mirrors.name(r.prefix) + (r.err == null ? String.format("  %.0f KB/s", r.kbps) : "  \u2715"))), cancelDl);
                 }
                 List<String> cands = Mirrors.candidates(prefs);
@@ -522,7 +561,7 @@ public class MainActivity extends Activity {
             loadToken++;
             img.animate().cancel(); img.setAlpha(1f); img.setScaleX(1f); img.setScaleY(1f);
             boundKey = PLACEHOLDER; likedShown = false;
-            img.setImageDrawable(null); img.setRatio(1.5f);
+            img.setImageDrawable(null); img.setRatio(feed.aspect());
             img.setBackground(new Shimmer(SURFACE2, 0x38FFFFFF, (idx % 6) * 190L));
             heart.setVisibility(View.GONE); captionBox.setVisibility(View.GONE);
         }
@@ -553,7 +592,7 @@ public class MainActivity extends Activity {
             } else captionBox.setVisibility(View.GONE);
             if (it.bmp != null) { apply(it, it.bmp, reveal); return; }
             // evicted from memory: decode from the cache file off the UI thread, keep a skeleton meanwhile
-            img.setImageDrawable(null); img.setRatio(1.5f);
+            img.setImageDrawable(null); img.setRatio(feed.aspect());
             if (!(img.getBackground() instanceof Shimmer)) img.setBackground(new Shimmer(SURFACE2, 0x38FFFFFF, (boundIdx % 6) * 190L));
             decodePool.execute(() -> {
                 final Bitmap b = BitmapFactory.decodeFile(it.file.getPath());
@@ -709,13 +748,23 @@ public class MainActivity extends Activity {
         final int y = settingsScroll.getScrollY();
         settingsBody.removeAllViews();
 
+        // --- feed
+        LinearLayout fd = card("Endless feed", "Each feed has its own TAEF2 NPU VAE, DiT model, and learned taste.");
+        for (ModelStore.Feed f : ModelStore.FEEDS) {
+            final ModelStore.Feed target = f;
+            fd.addView(optionRow(f == feed, f.label, f.dimsNote, () -> selectFeed(target)));
+        }
+        TextView coming = tv("More feeds (e.g. Legit) coming soon.", 11.5f, MUTED); coming.setPadding(dp(4), dp(4), 0, 0); fd.addView(coming);
+
         // --- model / style
-        LinearLayout m = card("Model", "Both run fully on the Hexagon NPU (DiT + TAEF2 VAE).");
-        for (int i = 0; i < ModelStore.ALL.length; i++) {
-            final int k = i; ModelStore.Spec s = ModelStore.ALL[i];
+        LinearLayout m = card(feed.label + " model", "Runs fully on the Hexagon NPU (DiT + TAEF2 VAE).");
+        for (int i = 0; i < feed.specs.length; i++) {
+            final int k = i; ModelStore.Spec s = feed.specs[i];
             m.addView(optionRow(i == modelIdx, s.label, ModelStore.ready(this, s) ? null : "\u2193 " + (s.totalBytes() >> 20) + " MB", () -> { selectModel(k); renderSettings(); }));
         }
-        m.addView(optionRow(false, "Style: " + (styleIdx == 0 ? "any (random)" : schema.styles()[styleIdx - 1].replace('_', ' ')), "change", this::chooseStyle));
+        if (schema.hasStyles()) {
+            m.addView(optionRow(false, "Style: " + (styleIdx == 0 ? "any (random)" : schema.styles()[styleIdx - 1].replace('_', ' ')), "change", this::chooseStyle));
+        }
 
         // --- layout
         LinearLayout l = card("Feed layout", "Columns of the feed. You can also pinch the feed in / out.");
@@ -748,19 +797,20 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.1 \u00b7 on-device anime feed\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: TAEF2 decoder on NPU (~3 ms)\nModels \u00b7 Legit-DiT-LiteRT prerelease\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.2 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }
 
     private void runMirrorTest() {
         testing = true; testDone = 0; testTotal = Mirrors.LIST.length + 1; cancelTest.set(false); mirrorErr.clear(); renderSettings();
+        final ModelStore.Spec probe = feed.specs[modelIdx];
         new Thread(() -> {
-            Mirrors.test(prefs, ModelStore.BASE + ModelStore.CFG6.cond.name, (r, d, t) -> ui.post(() -> {
+            Mirrors.test(prefs, probe.baseUrl + probe.cond.name, (r, d, t) -> ui.post(() -> {
                 testDone = d; testTotal = t; if (r.err != null) mirrorErr.put(r.prefix, r.err);
                 if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings();
             }), cancelTest);
-            ui.post(() -> { testing = false; if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); if (setupPanel.getVisibility() == View.VISIBLE && !downloading) showSetup(ModelStore.ALL[modelIdx]); });
+            ui.post(() -> { testing = false; if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); if (setupPanel.getVisibility() == View.VISIBLE && !downloading) showSetup(feed.specs[modelIdx]); });
         }, "animit-mirror").start();
     }
 }
