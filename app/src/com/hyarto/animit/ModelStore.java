@@ -14,7 +14,7 @@ import java.security.MessageDigest;
 /** Model files (QNN V75 context + host cond weights + velocity bias) living in getExternalFilesDir/models. */
 final class ModelStore {
     static final String BASE_ANIME = "https://github.com/hyarto/Legit-DiT-LiteRT/releases/download/v0.1.0-pre/";
-    static final String BASE_PORTRAIT = "https://github.com/hyarto/animit/releases/download/v2.2.0/";
+    static final String BASE_PORTRAIT = "https://github.com/hyarto/animit/releases/download/v2.2.1/";
 
     static final class File3 {
         final String name; final long size; final String sha;
@@ -58,10 +58,10 @@ final class ModelStore {
             new File3("legit-dit-anime-vinca-cfg12.v75.cond.bin", 5711360L, "3f8dc878d3f4d0b3f3891235f5bd5a1db7f4d476f2f9004a7ad990fb6eac5a5c"),
             new File3("legit-dit-anime-vinca-cfg12.v75.vbias.bin", 110592L, "fb88281286d0da84fb6266ae3b37c1428c687ad60887eeb7955a33c69336e5f4"));
 
-    static final Spec PORTRAIT_CFG12 = new Spec("cfg12 \u00b7 12 steps", 12, BASE_PORTRAIT, "Animit v2.2.0 release",
-            new File3("portrait-vinca-cfg12.v75.ctx.bin", 371249152L, "3f002ae5a6de3842155c4148d87f6a974effa6d1dfbf36e23ec21bff24265fb0"),
-            new File3("portrait-vinca-cfg12.v75.cond.bin", 4792320L, "714d5bd754ece3cd878a49139ccb5bb8666da60859a63e96b7da27a0b8176a54"),
-            new File3("portrait-vinca-cfg12.v75.vbias.bin", 262144L, "25724b3243b523bb6d071ddcb38fa33d2c94d88117ee274cf6a29a75e5d30d5f"));
+    static final Spec PORTRAIT_CFG12 = new Spec("cfg12 \u00b7 12 steps (eye-refined)", 12, BASE_PORTRAIT, "Animit v2.2.1 release",
+            new File3("portrait-vinca-cfg12-v2.v75.ctx.bin", 371249152L, "076f82b49157aaea0f5dc12a9968a98521aa974727fe5e7005983cd5dfe4909f"),
+            new File3("portrait-vinca-cfg12-v2.v75.cond.bin", 4792320L, "c17f4e420c45e036a63b7c6bb2a24a084c4cef141435f938a3c8dc2647ecdd81"),
+            new File3("portrait-vinca-cfg12-v2.v75.vbias.bin", 262144L, "2af5a7ef237afad0c8c6bc6669dbf79dd8bf28ff63f54f3123f6c2d1ab46b75c"));
 
     static final Feed ANIME = new Feed("anime", "Anime", "endless anime \u00b7 generated on your NPU", "192\u00d7288 \u00b7 cfg6 / cfg12",
             "attributes-anime.json", "taef2_v75.ctx.bin", "anime_style",
