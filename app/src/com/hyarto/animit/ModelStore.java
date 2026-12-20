@@ -31,15 +31,15 @@ final class ModelStore {
     }
 
     static final class Feed {
-        final String id, label, subtitle, dimsNote, attrAsset, vaeAsset, styleField;
+        final String id, label, subtitle, dimsNote, attrAsset, vaeAsset, vaeGanAsset, styleField;
         final int latH, latW, imgH, imgW, gFields, gPad, lFields, lPad;
         final boolean cpuVaeFallback;
         final Spec[] specs;
-        Feed(String id, String label, String subtitle, String dimsNote, String attrAsset, String vaeAsset, String styleField,
+        Feed(String id, String label, String subtitle, String dimsNote, String attrAsset, String vaeAsset, String vaeGanAsset, String styleField,
              int latH, int latW, int imgH, int imgW, int gFields, int gPad, int lFields, int lPad,
              boolean cpuVaeFallback, Spec[] specs) {
             this.id = id; this.label = label; this.subtitle = subtitle; this.dimsNote = dimsNote;
-            this.attrAsset = attrAsset; this.vaeAsset = vaeAsset; this.styleField = styleField;
+            this.attrAsset = attrAsset; this.vaeAsset = vaeAsset; this.vaeGanAsset = vaeGanAsset; this.styleField = styleField;
             this.latH = latH; this.latW = latW; this.imgH = imgH; this.imgW = imgW;
             this.gFields = gFields; this.gPad = gPad; this.lFields = lFields; this.lPad = lPad;
             this.cpuVaeFallback = cpuVaeFallback; this.specs = specs;
@@ -47,6 +47,8 @@ final class ModelStore {
         float aspect() { return (float) imgH / imgW; }
         int latN() { return 32 * latH * latW; }
         int imgN() { return imgH * imgW; }
+        boolean hasGanVae() { return vaeGanAsset != null; }
+        String pickVaeAsset(boolean ganOn) { return ganOn && vaeGanAsset != null ? vaeGanAsset : vaeAsset; }
     }
 
     static final Spec ANIME_CFG6 = new Spec("cfg6 \u00b7 6 steps (fast)", 6, BASE_ANIME, "Legit-DiT-LiteRT prerelease",
@@ -64,11 +66,11 @@ final class ModelStore {
             new File3("portrait-vinca-cfg12-v2.v75.vbias.bin", 262144L, "2af5a7ef237afad0c8c6bc6669dbf79dd8bf28ff63f54f3123f6c2d1ab46b75c"));
 
     static final Feed ANIME = new Feed("anime", "Anime", "endless anime \u00b7 generated on your NPU", "192\u00d7288 \u00b7 cfg6 / cfg12",
-            "attributes-anime.json", "taef2_v75.ctx.bin", "anime_style",
+            "attributes-anime.json", "taef2_v75.ctx.bin", null, "anime_style",
             36, 24, 288, 192, 3, 145, 15, 85, true, new Spec[]{ANIME_CFG6, ANIME_CFG12});
 
     static final Feed PORTRAIT = new Feed("portrait", "Portrait", "endless portrait \u00b7 generated on your NPU", "256\u00d7512 \u00b7 cfg12",
-            "attributes-portrait.json", "taef2_portrait_v75.ctx.bin", null,
+            "attributes-portrait.json", "taef2_portrait_v75.ctx.bin", "taef2_portrait_gan_v75.ctx.bin", null,
             64, 32, 512, 256, 4, 19, 6, 301, false, new Spec[]{PORTRAIT_CFG12});
 
     static final Feed[] FEEDS = {ANIME, PORTRAIT};

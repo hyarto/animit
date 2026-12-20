@@ -20,15 +20,15 @@ final class Generator extends Thread {
     }
 
     private final Context ctx; private final ModelStore.Feed feed; private final ModelStore.Spec spec;
-    private final Schema schema; private final Taste taste; private final int style;
+    private final Schema schema; private final Taste taste; private final int style; private final boolean ganVae;
     private final Listener lis; private final Generator prev;
     private final Object lock = new Object();
     private int wanted = 0, produced = 0; private boolean paused = false, stop = false;
 
-    Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, Listener l, Generator prev) {
+    Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, boolean ganVae, Listener l, Generator prev) {
         super("animit-gen");
         this.ctx = c.getApplicationContext(); this.feed = feed; this.spec = spec;
-        this.schema = schema; this.taste = taste; this.style = style; this.lis = l; this.prev = prev;
+        this.schema = schema; this.taste = taste; this.style = style; this.ganVae = ganVae; this.lis = l; this.prev = prev;
     }
 
     void want(int n) { synchronized (lock) { if (n > wanted) { wanted = n; lock.notifyAll(); } } }
@@ -51,8 +51,9 @@ final class Generator extends Thread {
             if (e != null) { lis.onError("Model load failed: " + e); return; }
             boolean npuVae = false; String vaeNote;
             try {
-                String ve = Native.loadVae(h, ModelStore.vaeCtx(ctx, feed.vaeAsset).getPath());
-                npuVae = ve == null; vaeNote = npuVae ? "VAE on NPU" : "VAE NPU failed (" + ve + ")";
+                boolean useGan = ganVae && feed.hasGanVae();
+                String ve = Native.loadVae(h, ModelStore.vaeCtx(ctx, feed.pickVaeAsset(useGan)).getPath());
+                npuVae = ve == null; vaeNote = npuVae ? (useGan ? "GAN VAE on NPU" : "VAE on NPU") : "VAE NPU failed (" + ve + ")";
             } catch (Throwable t) { vaeNote = "VAE NPU failed (" + t + ")"; }
             if (!npuVae) {
                 if (feed.cpuVaeFallback) dec = new Decoder(ctx);       // LiteRT CPU fallback (anime only)

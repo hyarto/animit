@@ -63,12 +63,13 @@ public class MainActivity extends Activity {
     private Schema schema; private Taste taste;
     private SharedPreferences prefs;
     private int modelIdx, styleIdx, cols;            // styleIdx 0 = random
+    private boolean vaeGan = false;
     private Generator gen; private GenListener genLis;
     private boolean generating = false, failed = false;
 
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
-    private TextView status, feedChip, modelChip, styleChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
+    private TextView status, feedChip, modelChip, vaeChip, styleChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
     private final ExecutorService decodePool = Executors.newFixedThreadPool(2);
     private static final Object PLACEHOLDER = new Object();
     private LinearLayout setupPanel; private TextView setupText; private GradientBar setupBar; private TextView setupBtn; private OrbView orb;
@@ -107,6 +108,7 @@ public class MainActivity extends Activity {
         feed = f;
         modelIdx = Math.max(0, Math.min(prefs.getInt(modelPrefKey(f), 0), f.specs.length - 1));
         styleIdx = prefs.getInt(stylePrefKey(f), 0);
+        vaeGan = f.hasGanVae() && prefs.getBoolean("vae_gan_" + f.id, true);
         try { schema = new Schema(readAsset(f.attrAsset), f.styleField); } catch (Exception e) { throw new RuntimeException(e); }
         taste = new Taste(schema, prefs, f.id);
         if (!schema.hasStyles() || styleIdx > schema.styles().length) styleIdx = 0;
@@ -217,8 +219,10 @@ public class MainActivity extends Activity {
         HorizontalScrollView hs = new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false);
         LinearLayout chips = new LinearLayout(this); chips.setPadding(dp(12), dp(8), dp(12), dp(6)); chips.setGravity(Gravity.CENTER_VERTICAL);
         feedChip = pill("", SURFACE, TEXT, this::chooseFeed);
-        modelChip = pill("", SURFACE, TEXT, this::chooseModel); styleChip = pill("", SURFACE, TEXT, this::chooseStyle); tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
-        for (TextView c : new TextView[]{feedChip, modelChip, styleChip, tasteChip}) {
+        modelChip = pill("", SURFACE, TEXT, this::chooseModel);
+        vaeChip = pill("", SURFACE, TEXT, () -> setVaeGan(!vaeGan));
+        styleChip = pill("", SURFACE, TEXT, this::chooseStyle); tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
+        for (TextView c : new TextView[]{feedChip, modelChip, vaeChip, styleChip, tasteChip}) {
             c.setTextSize(12); c.setPadding(dp(13), dp(6), dp(13), dp(6));
             GradientDrawable g = rounded(SURFACE, 22); g.setStroke(dp(1), 0x22FFFFFF); c.setBackground(ripple(g, 22));
             chips.addView(c, lp(-2, -2, 0, 0, 8, 0));
@@ -279,6 +283,13 @@ public class MainActivity extends Activity {
         subView.setText(feed.subtitle);
         feedChip.setText("\u25c9 " + feed.label);
         modelChip.setText("\u25c8 " + feed.specs[modelIdx].label.split(" \u00b7 ")[0]);
+        if (feed.hasGanVae()) {
+            vaeChip.setVisibility(View.VISIBLE);
+            vaeChip.setText(vaeGan ? "\u2728 GAN VAE" : "\u25cb Raw VAE");
+            vaeChip.setTextColor(vaeGan ? ACCENT : MUTED);
+        } else {
+            vaeChip.setVisibility(View.GONE);
+        }
         if (schema.hasStyles()) {
             styleChip.setVisibility(View.VISIBLE);
             styleChip.setText(styleIdx == 0 ? "\u2726 any style" : "\u2726 " + schema.styles()[styleIdx - 1].replace('_', ' '));
@@ -332,6 +343,13 @@ public class MainActivity extends Activity {
         modelIdx = w; prefs.edit().putInt(modelPrefKey(feed), w).apply(); refreshChips(); startOrSetup();
     }
 
+    private void setVaeGan(boolean on) {
+        if (!feed.hasGanVae() || on == vaeGan) return;
+        vaeGan = on; prefs.edit().putBoolean("vae_gan_" + feed.id, on).apply();
+        refreshChips(); startOrSetup();
+        if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings();
+    }
+
     private void chooseStyle() {
         if (!schema.hasStyles()) return;
         String[] st = schema.styles(); String[] names = new String[st.length + 1];
@@ -360,7 +378,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, feed, spec, schema, taste, styleIdx, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -762,6 +780,14 @@ public class MainActivity extends Activity {
             final int k = i; ModelStore.Spec s = feed.specs[i];
             m.addView(optionRow(i == modelIdx, s.label, ModelStore.ready(this, s) ? null : "\u2193 " + (s.totalBytes() >> 20) + " MB", () -> { selectModel(k); renderSettings(); }));
         }
+        if (feed.hasGanVae()) {
+            Switch vsw = new Switch(this);
+            vsw.setText("GAN Refine VAE (cleaner skin & eyes)");
+            vsw.setTextColor(TEXT); vsw.setTextSize(13.5f); vsw.setPadding(dp(4), dp(8), dp(4), dp(4));
+            vsw.setChecked(vaeGan);
+            vsw.setOnCheckedChangeListener((b, on) -> setVaeGan(on));
+            m.addView(vsw);
+        }
         if (schema.hasStyles()) {
             m.addView(optionRow(false, "Style: " + (styleIdx == 0 ? "any (random)" : schema.styles()[styleIdx - 1].replace('_', ' ')), "change", this::chooseStyle));
         }
@@ -797,7 +823,7 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.2.1 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.2.2 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }

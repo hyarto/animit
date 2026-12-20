@@ -9,7 +9,7 @@ rm -rf build/apk build/classes build/res.zip; mkdir -p build/apk build/classes
 # resources + manifest + assets
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -I $AJ --manifest AndroidManifest.xml -A assets -R build/res.zip --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 23 --version-name 2.2.1 -o build/base.apk
+  --version-code 24 --version-name 2.2.2 -o build/base.apk
 # java -> dex
 CP=$AJ:$DEPS/x1/classes.jar:$DEPS/x2/classes.jar
 javac --release 11 -Xlint:-options -cp $CP -d build/classes $(find src -name '*.java')
