@@ -109,7 +109,7 @@ final class Taste {
             if (!set) { a[i] = 0; continue; }
             a[i] = explore ? 1 + r.nextInt(s.lVals[i].length) : 1 + pick(l[i], r);
         }
-        return a;
+        return s.sanitizeLocal(a);
     }
 
     /** Human readable top liked attribute values. */

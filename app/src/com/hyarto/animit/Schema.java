@@ -75,6 +75,18 @@ final class Schema {
             float p = always(lFields[i]) ? 1f : baseP(lFields[i]);
             l[i] = r.nextFloat() < p ? 1 + r.nextInt(lVals[i].length) : 0;
         }
+        return sanitizeLocal(l);
+    }
+
+    int[] sanitizeLocal(int[] l) {
+        int sp = localIndex("shoe_presence");
+        if (sp >= 0 && l[sp] > 0 && "absent".equals(lVals[sp][l[sp] - 1])) {
+            for (int i = 0; i < lFields.length; i++) if (lFields[i].startsWith("shoe_") && i != sp) l[i] = 0;
+        }
+        int hp = localIndex("hosiery_presence");
+        if (hp >= 0 && l[hp] > 0 && "absent".equals(lVals[hp][l[hp] - 1])) {
+            for (int i = 0; i < lFields.length; i++) if (lFields[i].startsWith("hosiery_") && i != hp) l[i] = 0;
+        }
         return l;
     }
 

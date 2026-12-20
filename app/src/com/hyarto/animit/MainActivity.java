@@ -772,7 +772,6 @@ public class MainActivity extends Activity {
             final ModelStore.Feed target = f;
             fd.addView(optionRow(f == feed, f.label, f.dimsNote, () -> selectFeed(target)));
         }
-        TextView coming = tv("More feeds (e.g. Legit) coming soon.", 11.5f, MUTED); coming.setPadding(dp(4), dp(4), 0, 0); fd.addView(coming);
 
         // --- model / style
         LinearLayout m = card(feed.label + " model", "Runs fully on the Hexagon NPU (DiT + TAEF2 VAE).");
