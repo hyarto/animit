@@ -14,6 +14,7 @@ final class Schema {
     final String[] gFields, lFields;
     final String[][] gVals, lVals;
     final String styleField;
+    int[][] recG, recL;
 
     Schema(String json, String styleField) throws JSONException {
         this.styleField = styleField;
@@ -113,5 +114,19 @@ final class Schema {
             sb.append(pretty(lVals[i][l[i] - 1])); first = false;
         }
         return sb.toString();
+    }
+
+    boolean hasRecipes() { return recG != null && recG.length > 0; }
+
+    void loadRecipes(byte[] data) {
+        if (data == null || data.length < 8) return;
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int n = bb.getInt(), gf = bb.getShort() & 0xFFFF, lf = bb.getShort() & 0xFFFF;
+        if (gf != gFields.length || lf != lFields.length || data.length < 8 + n * (gf + lf) * 2) return;
+        recG = new int[n][gf]; recL = new int[n][lf];
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < gf; j++) recG[i][j] = bb.getShort() & 0xFFFF;
+            for (int j = 0; j < lf; j++) recL[i][j] = bb.getShort() & 0xFFFF;
+        }
     }
 }

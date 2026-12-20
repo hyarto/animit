@@ -112,6 +112,37 @@ final class Taste {
         return s.sanitizeLocal(a);
     }
 
+    synchronized int[][] sample(Random r, int style) {
+        if (!s.hasRecipes()) return new int[][]{randomGlobal(r, style), randomLocal(r)};
+        int si = s.styleField == null ? -1 : s.globalIndex(s.styleField);
+        int n = s.recG.length;
+        boolean filterStyle = style > 0 && si >= 0;
+        if (!active() || r.nextFloat() < 0.25f) {
+            for (int tries = 0; tries < 256; tries++) {
+                int idx = r.nextInt(n);
+                if (!filterStyle || s.recG[idx][si] == style) return new int[][]{s.recG[idx].clone(), s.recL[idx].clone()};
+            }
+            for (int idx = 0; idx < n; idx++) if (!filterStyle || s.recG[idx][si] == style) return new int[][]{s.recG[idx].clone(), s.recL[idx].clone()};
+            int idx = r.nextInt(n); return new int[][]{s.recG[idx].clone(), s.recL[idx].clone()};
+        }
+        int K = 192; int[] cand = new int[K]; double[] w = new double[K]; double sum = 0; int cnt = 0;
+        for (int tries = 0; tries < 1024 && cnt < K; tries++) {
+            int idx = r.nextInt(n);
+            if (filterStyle && s.recG[idx][si] != style) continue;
+            float sc = 0f;
+            int[] rg = s.recG[idx], rl = s.recL[idx];
+            for (int i = 0; i < rg.length; i++) if (!"domain".equals(s.gFields[i]) && rg[i] > 0) sc += g[i][rg[i] - 1];
+            for (int i = 0; i < rl.length; i++) if (rl[i] > 0) sc += l[i][rl[i] - 1];
+            double wt = Math.exp(Math.max(-3.0, Math.min(6.0, sc * 0.45)));
+            cand[cnt] = idx; w[cnt] = wt; sum += wt; cnt++;
+        }
+        if (cnt == 0) { int idx = r.nextInt(n); return new int[][]{s.recG[idx].clone(), s.recL[idx].clone()}; }
+        double x = r.nextDouble() * sum;
+        int pickIdx = cand[cnt - 1];
+        for (int j = 0; j < cnt; j++) { x -= w[j]; if (x <= 0) { pickIdx = cand[j]; break; } }
+        return new int[][]{s.recG[pickIdx].clone(), s.recL[pickIdx].clone()};
+    }
+
     /** Human readable top liked attribute values. */
     synchronized String summary(int max) {
         class E { String n; float v; }

@@ -109,9 +109,20 @@ public class MainActivity extends Activity {
         modelIdx = Math.max(0, Math.min(prefs.getInt(modelPrefKey(f), 0), f.specs.length - 1));
         styleIdx = prefs.getInt(stylePrefKey(f), 0);
         vaeGan = f.hasGanVae() && prefs.getBoolean("vae_gan_" + f.id, true);
-        try { schema = new Schema(readAsset(f.attrAsset), f.styleField); } catch (Exception e) { throw new RuntimeException(e); }
+        try {
+            schema = new Schema(readAsset(f.attrAsset), f.styleField);
+            if ("legit".equals(f.id)) schema.loadRecipes(readAssetBytes("recipes-legit.bin"));
+        } catch (Exception e) { throw new RuntimeException(e); }
         taste = new Taste(schema, prefs, f.id);
         if (!schema.hasStyles() || styleIdx > schema.styles().length) styleIdx = 0;
+    }
+
+    private byte[] readAssetBytes(String n) throws Exception {
+        try (InputStream is = getAssets().open(n)) {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int k; while ((k = is.read(buf)) > 0) bo.write(buf, 0, k);
+            return bo.toByteArray();
+        }
     }
 
     private String readAsset(String n) throws Exception {

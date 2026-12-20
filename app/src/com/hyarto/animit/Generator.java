@@ -77,7 +77,7 @@ final class Generator extends Thread {
                 }
                 Item it = new Item();
                 it.seed = rnd.nextLong() & 0x7fffffffffffL;
-                it.g = taste.randomGlobal(rnd, style); it.l = taste.randomLocal(rnd);
+                int[][] gl = taste.sample(rnd, style); it.g = gl[0]; it.l = gl[1];
                 it.caption = schema.caption(it.g, it.l);
                 String ge = Native.generate(h, it.seed, it.g, it.l, lat, st);
                 if (ge != null) { lis.onError("Generate failed: " + ge); return; }
