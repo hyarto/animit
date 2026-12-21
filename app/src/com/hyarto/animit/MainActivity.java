@@ -38,6 +38,8 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.ImageView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -69,7 +71,9 @@ public class MainActivity extends Activity {
 
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
-    private TextView status, feedChip, modelChip, vaeChip, styleChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
+    private TextView status, feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
+    private int legitPoseMode; private boolean legitRounder, legitCoherent;
+    private LegRig.Spec customPose;
     private final ExecutorService decodePool = Executors.newFixedThreadPool(2);
     private static final Object PLACEHOLDER = new Object();
     private LinearLayout setupPanel; private TextView setupText; private GradientBar setupBar; private TextView setupBtn; private OrbView orb;
@@ -88,6 +92,11 @@ public class MainActivity extends Activity {
         dp = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("animit", MODE_PRIVATE);
         cols = Math.max(1, Math.min(3, prefs.getInt("cols", 2)));
+        legitPoseMode = prefs.getInt("legit_pose_mode", 0);
+        legitRounder = prefs.getBoolean("legit_rig_rounder", true);
+        legitCoherent = prefs.getBoolean("legit_coherent", false);
+        customPose = new LegRig.Spec(prefs.getInt("lp_pose", 0), prefs.getInt("lp_build", 1), prefs.getInt("lp_shoe", 0),
+                prefs.getInt("lp_yaw", 0), prefs.getInt("lp_pitch", 0), 0, legitRounder);
         loadFeedState(ModelStore.feedById(prefs.getString("feed", "anime")));
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -232,8 +241,10 @@ public class MainActivity extends Activity {
         feedChip = pill("", SURFACE, TEXT, this::chooseFeed);
         modelChip = pill("", SURFACE, TEXT, this::chooseModel);
         vaeChip = pill("", SURFACE, TEXT, () -> setVaeGan(!vaeGan));
-        styleChip = pill("", SURFACE, TEXT, this::chooseStyle); tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
-        for (TextView c : new TextView[]{feedChip, modelChip, vaeChip, styleChip, tasteChip}) {
+        styleChip = pill("", SURFACE, TEXT, this::chooseStyle);
+        poseChip = pill("", SURFACE, TEXT, this::showPoseEditor);
+        tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
+        for (TextView c : new TextView[]{feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip}) {
             c.setTextSize(12); c.setPadding(dp(13), dp(6), dp(13), dp(6));
             GradientDrawable g = rounded(SURFACE, 22); g.setStroke(dp(1), 0x22FFFFFF); c.setBackground(ripple(g, 22));
             chips.addView(c, lp(-2, -2, 0, 0, 8, 0));
@@ -307,6 +318,11 @@ public class MainActivity extends Activity {
         } else {
             styleChip.setVisibility(View.GONE);
         }
+        if ("legit".equals(feed.id)) {
+            poseChip.setVisibility(View.VISIBLE);
+            String pTxt = legitPoseMode == 2 ? "pose off" : legitPoseMode == 1 ? LegRig.POSE_NAMES[customPose.poseIdx] + " " + customPose.yaw + "\u00b0" : "random pose";
+            poseChip.setText("\u2b21 " + pTxt);
+        } else poseChip.setVisibility(View.GONE);
         int n = taste.likes();
         tasteChip.setText(!taste.enabled() ? "\u2661 taste off" : n == 0 ? "\u2661 like to teach me" : "\u2665 " + n + (taste.active() ? " \u00b7 learning" : " likes"));
         layoutBtn.setText("\u25a6  x" + cols);
@@ -389,7 +405,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -802,6 +818,16 @@ public class MainActivity extends Activity {
             m.addView(optionRow(false, "Style: " + (styleIdx == 0 ? "any (random)" : schema.styles()[styleIdx - 1].replace('_', ' ')), "change", this::chooseStyle));
         }
 
+        // --- legit pose & sampling
+        if ("legit".equals(feed.id)) {
+            LinearLayout lpCard = card("Legit pose & sampling", "Pose guidance anchors leg geometry. Randomize poses automatically or customize your own.");
+            String pMode = legitPoseMode == 2 ? "Off" : legitPoseMode == 1 ? "Custom (" + LegRig.POSE_NAMES[customPose.poseIdx] + ", " + customPose.yaw + "\u00b0)" : "Random";
+            lpCard.addView(optionRow(legitPoseMode != 2, "Pose: " + pMode + " \u00b7 " + (legitRounder ? "Rounder v2" : "Training v1"), "edit", this::showPoseEditor));
+            Switch swCoh = new Switch(this); swCoh.setText("Coherent recipes first (\u8fde\u8d2f\u914d\u65b9\u4f18\u5148)"); swCoh.setTextColor(TEXT); swCoh.setTextSize(13.5f); swCoh.setChecked(legitCoherent);
+            swCoh.setOnCheckedChangeListener((b, on) -> { legitCoherent = on; prefs.edit().putBoolean("legit_coherent", on).apply(); startOrSetup(); });
+            lpCard.addView(swCoh);
+        }
+
         // --- layout
         LinearLayout l = card("Feed layout", "Columns of the feed. You can also pinch the feed in / out.");
         LinearLayout seg = new LinearLayout(this);
@@ -833,9 +859,175 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.2.2 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.4.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
+    }
+
+    private void savePosePrefs() {
+        prefs.edit().putInt("legit_pose_mode", legitPoseMode).putBoolean("legit_rig_rounder", legitRounder)
+            .putInt("lp_pose", customPose.poseIdx).putInt("lp_build", customPose.buildIdx).putInt("lp_shoe", customPose.shoeIdx)
+            .putInt("lp_yaw", customPose.yaw).putInt("lp_pitch", customPose.pitch).apply();
+    }
+
+    private void showPoseEditor() {
+        final LegRig.Spec ed = customPose.copy();
+        final int[] mode = {legitPoseMode};
+        final boolean[] rounder = {legitRounder};
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        box.setBackgroundColor(BG);
+        sv.addView(box);
+
+        TextView mLbl = tv("Pose mode", 12, MUTED); box.addView(mLbl);
+        LinearLayout mRow = new LinearLayout(this);
+        final TextView[] mBtns = new TextView[3];
+        String[] mNames = {"Random", "Custom", "Off"};
+        for (int i = 0; i < 3; i++) {
+            mBtns[i] = pill(mNames[i], mode[0] == i ? ACCENT : SURFACE2, mode[0] == i ? Color.WHITE : TEXT, null);
+            mRow.addView(mBtns[i], lp(0, -2, 0, 4, 6, 8)); ((LinearLayout.LayoutParams) mBtns[i].getLayoutParams()).weight = 1;
+        }
+        box.addView(mRow);
+
+        TextView rLbl = tv("Leg model", 12, MUTED); box.addView(rLbl);
+        LinearLayout rRow = new LinearLayout(this);
+        final TextView[] rBtns = new TextView[2];
+        rBtns[0] = pill("Rounder (v2)", rounder[0] ? ACCENT : SURFACE2, rounder[0] ? Color.WHITE : TEXT, null);
+        rBtns[1] = pill("Training (v1)", !rounder[0] ? ACCENT : SURFACE2, !rounder[0] ? Color.WHITE : TEXT, null);
+        rRow.addView(rBtns[0], lp(0, -2, 0, 4, 6, 8)); ((LinearLayout.LayoutParams) rBtns[0].getLayoutParams()).weight = 1;
+        rRow.addView(rBtns[1], lp(0, -2, 0, 4, 0, 8)); ((LinearLayout.LayoutParams) rBtns[1].getLayoutParams()).weight = 1;
+        box.addView(rRow);
+
+        final ImageView prev = new ImageView(this);
+        prev.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        prev.setBackground(rounded(0xFF000000, 14));
+        roundClip(prev, 14);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(132), dp(198));
+        plp.gravity = Gravity.CENTER_HORIZONTAL; plp.setMargins(0, dp(4), 0, dp(4));
+        box.addView(prev, plp);
+        final TextView info = tv("", 11.5f, MUTED); info.setGravity(Gravity.CENTER); box.addView(info);
+
+        TextView pLbl = tv("Preset pose", 12, MUTED); pLbl.setPadding(0, dp(6), 0, 0); box.addView(pLbl);
+        final TextView[] pBtns = new TextView[LegRig.POSE_NAMES.length];
+        for (int r = 0; r < 2; r++) {
+            LinearLayout pr = new LinearLayout(this);
+            for (int c = 0; c < 3; c++) {
+                final int k = r * 3 + c;
+                pBtns[k] = pill(LegRig.POSE_NAMES[k].replace('_', ' '), ed.poseIdx == k ? ACCENT : SURFACE2, ed.poseIdx == k ? Color.WHITE : TEXT, null);
+                pBtns[k].setTextSize(11.5f); pBtns[k].setPadding(dp(8), dp(7), dp(8), dp(7));
+                pr.addView(pBtns[k], lp(0, -2, 0, 3, 4, 3)); ((LinearLayout.LayoutParams) pBtns[k].getLayoutParams()).weight = 1;
+            }
+            box.addView(pr);
+        }
+
+        final TextView yawLbl = tv("Yaw: " + ed.yaw + "\u00b0", 12, MUTED); yawLbl.setPadding(0, dp(6), 0, 0); box.addView(yawLbl);
+        final SeekBar yawBar = new SeekBar(this); yawBar.setMax(90); yawBar.setProgress(ed.yaw + 45); box.addView(yawBar);
+        final TextView pitchLbl = tv("Pitch: " + ed.pitch + "\u00b0", 12, MUTED); box.addView(pitchLbl);
+        final SeekBar pitchBar = new SeekBar(this); pitchBar.setMax(16); pitchBar.setProgress(ed.pitch + 8); box.addView(pitchBar);
+
+        TextView bLbl = tv("Build", 12, MUTED); bLbl.setPadding(0, dp(4), 0, 0); box.addView(bLbl);
+        LinearLayout bRow = new LinearLayout(this);
+        final TextView[] bBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            bBtns[i] = pill(LegRig.BUILDS[i], ed.buildIdx == i ? ACCENT : SURFACE2, ed.buildIdx == i ? Color.WHITE : TEXT, null);
+            bBtns[i].setTextSize(11.5f); bBtns[i].setPadding(dp(8), dp(6), dp(8), dp(6));
+            bRow.addView(bBtns[i], lp(0, -2, 0, 3, 4, 3)); ((LinearLayout.LayoutParams) bBtns[i].getLayoutParams()).weight = 1;
+        }
+        box.addView(bRow);
+
+        TextView sLbl = tv("Shoe silhouette", 12, MUTED); sLbl.setPadding(0, dp(4), 0, 0); box.addView(sLbl);
+        LinearLayout sRow = new LinearLayout(this);
+        final TextView[] sBtns = new TextView[4];
+        for (int i = 0; i < 4; i++) {
+            sBtns[i] = pill(LegRig.SHOES[i], ed.shoeIdx == i ? ACCENT : SURFACE2, ed.shoeIdx == i ? Color.WHITE : TEXT, null);
+            sBtns[i].setTextSize(11f); sBtns[i].setPadding(dp(6), dp(6), dp(6), dp(6));
+            sRow.addView(sBtns[i], lp(0, -2, 0, 3, 4, 3)); ((LinearLayout.LayoutParams) sBtns[i].getLayoutParams()).weight = 1;
+        }
+        box.addView(sRow);
+
+        final Runnable refresh = () -> {
+            ed.rounder = rounder[0];
+            for (int i = 0; i < 3; i++) {
+                mBtns[i].setBackground(ripple(mode[0] == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                mBtns[i].setTextColor(mode[0] == i ? Color.WHITE : TEXT);
+            }
+            for (int i = 0; i < 2; i++) {
+                boolean on = (i == 0) == rounder[0];
+                rBtns[i].setBackground(ripple(on ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                rBtns[i].setTextColor(on ? Color.WHITE : TEXT);
+            }
+            for (int i = 0; i < pBtns.length; i++) {
+                pBtns[i].setBackground(ripple(ed.poseIdx == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                pBtns[i].setTextColor(ed.poseIdx == i ? Color.WHITE : TEXT);
+            }
+            for (int i = 0; i < bBtns.length; i++) {
+                bBtns[i].setBackground(ripple(ed.buildIdx == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                bBtns[i].setTextColor(ed.buildIdx == i ? Color.WHITE : TEXT);
+            }
+            for (int i = 0; i < sBtns.length; i++) {
+                sBtns[i].setBackground(ripple(ed.shoeIdx == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                sBtns[i].setTextColor(ed.shoeIdx == i ? Color.WHITE : TEXT);
+            }
+            yawLbl.setText("Yaw: " + ed.yaw + "\u00b0   (drag preview to orbit)");
+            pitchLbl.setText("Pitch: " + ed.pitch + "\u00b0");
+            float[] m = LegRig.getMask(ed);
+            if (m != null) {
+                prev.setImageBitmap(LegRig.toBitmap(m));
+                info.setText(mode[0] == 2 ? "Pose guidance OFF" : (rounder[0] ? "Rounder v2" : "Training v1") + " \u00b7 " + LegRig.POSE_NAMES[ed.poseIdx]);
+                info.setTextColor(MUTED);
+            } else {
+                info.setText("Pose out of frame \u2014 reduce yaw/pitch");
+                info.setTextColor(0xFFff8a8a);
+            }
+        };
+
+        for (int i = 0; i < 3; i++) { final int k = i; mBtns[i].setOnClickListener(v -> { mode[0] = k; refresh.run(); }); }
+        rBtns[0].setOnClickListener(v -> { rounder[0] = true; refresh.run(); });
+        rBtns[1].setOnClickListener(v -> { rounder[0] = false; refresh.run(); });
+        for (int i = 0; i < pBtns.length; i++) { final int k = i; pBtns[i].setOnClickListener(v -> { ed.poseIdx = k; ed.jitter = 0; mode[0] = 1; refresh.run(); }); }
+        for (int i = 0; i < bBtns.length; i++) { final int k = i; bBtns[i].setOnClickListener(v -> { ed.buildIdx = k; mode[0] = 1; refresh.run(); }); }
+        for (int i = 0; i < sBtns.length; i++) { final int k = i; sBtns[i].setOnClickListener(v -> { ed.shoeIdx = k; mode[0] = 1; refresh.run(); }); }
+
+        yawBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { if (fromUser) { ed.yaw = p - 45; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        pitchBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { if (fromUser) { ed.pitch = p - 8; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+
+        final float[] lastTouch = {0, 0};
+        prev.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) { lastTouch[0] = ev.getX(); lastTouch[1] = ev.getY(); v.getParent().requestDisallowInterceptTouchEvent(true); return true; }
+            if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                int dyaw = Math.round((ev.getX() - lastTouch[0]) * 0.45f);
+                int dpitch = Math.round((ev.getY() - lastTouch[1]) * 0.15f);
+                if (dyaw != 0 || dpitch != 0) {
+                    lastTouch[0] = ev.getX(); lastTouch[1] = ev.getY();
+                    ed.yaw = Math.max(-45, Math.min(45, ed.yaw + dyaw));
+                    ed.pitch = Math.max(-8, Math.min(8, ed.pitch + dpitch));
+                    yawBar.setProgress(ed.yaw + 45); pitchBar.setProgress(ed.pitch + 8);
+                    mode[0] = 1; refresh.run();
+                }
+                return true;
+            }
+            return false;
+        });
+
+        refresh.run();
+        new AlertDialog.Builder(this).setTitle("Legit Pose Guidance").setView(sv)
+            .setNeutralButton("Randomize", (d, w) -> {
+                LegRig.Result r = LegRig.pickRandom(new java.util.Random(System.nanoTime()), ed.buildIdx, ed.shoeIdx, rounder[0]);
+                customPose = r.spec; legitPoseMode = 1; legitRounder = rounder[0]; savePosePrefs();
+                refreshChips(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); startOrSetup();
+            })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply", (d, w) -> {
+                legitPoseMode = mode[0]; legitRounder = rounder[0]; customPose = ed; savePosePrefs();
+                refreshChips(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); startOrSetup();
+            }).show();
     }
 
     private void runMirrorTest() {

@@ -15,7 +15,7 @@ import java.security.MessageDigest;
 final class ModelStore {
     static final String BASE_ANIME = "https://github.com/hyarto/Legit-DiT-LiteRT/releases/download/v0.1.0-pre/";
     static final String BASE_PORTRAIT = "https://github.com/hyarto/animit/releases/download/v2.2.1/";
-    static final String BASE_LEGIT = "https://github.com/hyarto/animit/releases/download/v2.3.0/";
+    static final String BASE_LEGIT = "https://github.com/hyarto/animit/releases/download/v2.4.0/";
 
     static final class File3 {
         final String name; final long size; final String sha;
@@ -74,14 +74,14 @@ final class ModelStore {
             "attributes-portrait.json", "taef2_portrait_v75.ctx.bin", "taef2_portrait_gan_v75.ctx.bin", null,
             64, 32, 512, 256, 4, 19, 6, 301, false, new Spec[]{PORTRAIT_CFG12});
 
-    static final Spec LEGIT_CFG6 = new Spec("cfg6 \u00b7 6 steps (fast)", 6, BASE_LEGIT, "Animit v2.3.0 release",
-            new File3("legit-oleander-cfg6.v75.ctx.bin", 482922496L, "6757d0f42ce7e99740fd05523c7444bc3c03e9ba9e02766386868687a3475dd7"),
-            new File3("legit-oleander-cfg6.v75.cond.bin", 4710400L, "4004499a97e0ce09d572188bc0ea73159f1c1dfec8cb005b03fbeb4732c00b01"),
-            new File3("legit-oleander-cfg6.v75.vbias.bin", 110592L, "4b4715e1ddb071c17ed38fabec060a630c0922c5194d96051a6686accdcc8eb7"));
-    static final Spec LEGIT_CFG12 = new Spec("cfg12 \u00b7 12 steps (quality)", 12, BASE_LEGIT, "Animit v2.3.0 release",
-            new File3("legit-oleander-cfg12.v75.ctx.bin", 482922496L, "064f5ba60e08f99a0f90790c294958a5e1d9b8c7800881120bd6f40e5a3241da"),
-            new File3("legit-oleander-cfg12.v75.cond.bin", 4710400L, "9725fb3931c4bde369f32afb03e5f17231ee09ff7ca05a084d66cf324b402113"),
-            new File3("legit-oleander-cfg12.v75.vbias.bin", 110592L, "81b0988e5507486d8eb9c901d52929ce8c531ccc020b2371de1852056efbf365"));
+    static final Spec LEGIT_CFG6 = new Spec("cfg6 \u00b7 6 steps (fast)", 6, BASE_LEGIT, "Animit v2.4.0 release",
+            new File3("legit-oleander-pose-cfg6.v75.ctx.bin", 484044800L, "eb23180bab859bf8852f41e17436dda795e071e34af61e3d64d5b8b6a6b98746"),
+            new File3("legit-oleander-pose-cfg6.v75.cond.bin", 4710400L, "4004499a97e0ce09d572188bc0ea73159f1c1dfec8cb005b03fbeb4732c00b01"),
+            new File3("legit-oleander-pose-cfg6.v75.vbias.bin", 110592L, "4b4715e1ddb071c17ed38fabec060a630c0922c5194d96051a6686accdcc8eb7"));
+    static final Spec LEGIT_CFG12 = new Spec("cfg12 \u00b7 12 steps (quality)", 12, BASE_LEGIT, "Animit v2.4.0 release",
+            new File3("legit-oleander-pose-cfg12.v75.ctx.bin", 484044800L, "7ae1ac6695101158c5f1d026b04b1a1fa4af82ae8b771b12aed51300d52a8362"),
+            new File3("legit-oleander-pose-cfg12.v75.cond.bin", 4710400L, "9725fb3931c4bde369f32afb03e5f17231ee09ff7ca05a084d66cf324b402113"),
+            new File3("legit-oleander-pose-cfg12.v75.vbias.bin", 110592L, "81b0988e5507486d8eb9c901d52929ce8c531ccc020b2371de1852056efbf365"));
 
     static final Feed LEGIT = new Feed("legit", "Legit", "endless legit \u00b7 generated on your NPU", "192\u00d7288 \u00b7 cfg6 / cfg12",
             "attributes-legit.json", "taef2_legit_v75.ctx.bin", null, "style",

@@ -25,17 +25,25 @@ JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_load(JNIEnv* env, jclass
 }
 
 // out: float[latH*latW*32] NHWC; stats: double[3] = npuMs, hostMs, totalMs
-JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_generate(JNIEnv* env, jclass, jlong h, jlong seed, jintArray gids, jintArray lids, jfloatArray out, jdoubleArray stats) {
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_generate(JNIEnv* env, jclass, jlong h, jlong seed, jintArray gids, jintArray lids,
+    jfloatArray poseMask, jboolean posePresent, jfloatArray out, jdoubleArray stats) {
   auto* e = (animit::Engine*)h;
   const auto& sh = animit::shape(e);
   std::vector<jint> g(sh.gFields, 0), l(sh.lFields, 0);
   jsize gn = env->GetArrayLength(gids), ln = env->GetArrayLength(lids);
   env->GetIntArrayRegion(gids, 0, gn < sh.gFields ? gn : sh.gFields, g.data());
   env->GetIntArrayRegion(lids, 0, ln < sh.lFields ? ln : sh.lFields, l.data());
+  std::vector<float> pm;
+  if (posePresent && poseMask != nullptr) {
+    jsize pn = env->GetArrayLength(poseMask);
+    pm.resize(pn);
+    env->GetFloatArrayRegion(poseMask, 0, pn, pm.data());
+  }
   static thread_local std::vector<float> buf;
   buf.resize(sh.latN());
   animit::Stats st;
-  std::string err = animit::generate(e, (uint64_t)seed, g.data(), l.data(), buf.data(), &st);
+  std::string err = animit::generate(e, (uint64_t)seed, g.data(), l.data(), buf.data(), &st,
+                                     pm.empty() ? nullptr : pm.data(), (int)pm.size(), posePresent && !pm.empty());
   if (!err.empty()) return jstr(env, err);
   env->SetFloatArrayRegion(out, 0, sh.latN(), buf.data());
   if (stats) { jdouble s[3] = {st.npuMs, st.hostMs, st.totalMs}; env->SetDoubleArrayRegion(stats, 0, 3, s); }

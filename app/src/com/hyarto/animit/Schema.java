@@ -43,6 +43,8 @@ final class Schema {
 
     int globalIndex(String field) { for (int i = 0; i < gFields.length; i++) if (gFields[i].equals(field)) return i; return -1; }
     int localIndex(String field) { for (int i = 0; i < lFields.length; i++) if (lFields[i].equals(field)) return i; return -1; }
+    int localValId(int fi, String val) { if (fi < 0 || val == null) return 0; for (int j = 0; j < lVals[fi].length; j++) if (lVals[fi][j].equals(val)) return j + 1; return 0; }
+    String localValStr(int fi, int id) { return (fi >= 0 && id > 0 && id <= lVals[fi].length) ? lVals[fi][id - 1] : null; }
 
     boolean hasStyles() { return styleField != null && globalIndex(styleField) >= 0; }
     String[] styles() { int i = styleField == null ? -1 : globalIndex(styleField); return i >= 0 ? gVals[i] : new String[0]; }
@@ -59,9 +61,14 @@ final class Schema {
         return g;
     }
 
-    static float baseP(String f) { return f.equals("anime_eyewear") ? 0.2f : 0.55f; }
+    static float baseP(String f) {
+        if (f.equals("anime_eyewear") || f.equals("garment_pattern") || f.equals("hosiery_pattern")) return 0.15f;
+        if (f.equals("garment_gloss") || f.equals("shoe_gloss")) return 0.35f;
+        return 0.55f;
+    }
 
     static boolean always(String f) {
+        if (f.equals("garment_pattern") || f.equals("hosiery_pattern") || f.equals("garment_gloss") || f.equals("shoe_gloss")) return false;
         if (!f.startsWith("anime_")) return true;
         switch (f) {
             case "anime_hair_color": case "anime_hair_style": case "anime_eye_color": case "anime_expression":

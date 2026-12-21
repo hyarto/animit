@@ -112,8 +112,8 @@ final class Taste {
         return s.sanitizeLocal(a);
     }
 
-    synchronized int[][] sample(Random r, int style) {
-        if (!s.hasRecipes()) return new int[][]{randomGlobal(r, style), randomLocal(r)};
+    synchronized int[][] sample(Random r, int style, boolean useRecipes) {
+        if (!useRecipes || !s.hasRecipes()) return new int[][]{randomGlobal(r, style), randomLocal(r)};
         int si = s.styleField == null ? -1 : s.globalIndex(s.styleField);
         int n = s.recG.length;
         boolean filterStyle = style > 0 && si >= 0;

@@ -140,7 +140,7 @@ class Engine {
   // model
   struct Model { std::vector<uint8_t> ctxBytes; Qnn_ContextHandle_t ctx = nullptr; Qnn_GraphHandle_t graph = nullptr; std::vector<TensorIO> in, out; };
   Model dit, vae; bool vaeLoaded = false; std::vector<float> lastLat;   // lastLat = final DiT latent, NCHW
-  TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr;
+  TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr, *POSE = nullptr, *POSE_ON = nullptr;
   std::vector<float> condW, vbias; int steps = 6; bool loaded = false;
   Shape sh;
 
@@ -243,7 +243,9 @@ class Engine {
 
   void bindDit() {
     auto find = [&](const char* n) -> TensorIO* { for (auto& t : dit.in) if (t.name == n) return &t; fail("graph has no input '%s'", n); };
+    auto findOpt = [&](const char* n) -> TensorIO* { for (auto& t : dit.in) if (t.name == n) return &t; return nullptr; };
     X = find("x"); COND = find("cond"); LOCAL = find("local_onehot"); V = &dit.out[0];
+    POSE = findOpt("pose_mask"); POSE_ON = findOpt("pose_present");
     if (X->n != (size_t)sh.latN() || COND->n != (size_t)CD || LOCAL->n != (size_t)sh.lDim() || V->n != (size_t)sh.latN())
       fail("unexpected graph I/O sizes (X=%zu, COND=%zu, LOCAL=%zu, V=%zu)", X->n, COND->n, LOCAL->n, V->n);
     loaded = true;
@@ -290,12 +292,15 @@ std::string load(Engine* e, const std::string& ctx, const std::string& cond, con
     // warm-up (the first execute maps the weights)
     std::fill(e->X->host.begin(), e->X->host.end(), 0.f); std::fill(e->COND->host.begin(), e->COND->host.end(), 0.f);
     std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
+    if (e->POSE) std::fill(e->POSE->host.begin(), e->POSE->host.end(), 0.f);
+    if (e->POSE_ON) std::fill(e->POSE_ON->host.begin(), e->POSE_ON->host.end(), 0.f);
     e->perfBurst(true); e->execOnce(); e->execOnce();
     return "";
   } catch (const std::exception& ex) { return ex.what(); }
 }
 
-std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st) {
+std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st,
+                     const float* poseMask, int poseMaskN, bool posePresent) {
   try {
     if (!e->loaded) fail("model not loaded");
     const Shape& sh = e->sh;
@@ -306,6 +311,15 @@ std::string generate(Engine* e, uint64_t seed, const int* gids, const int* lids,
     for (int i = 0; i < sh.gFields; i++) { int id = gids[i]; if (id < 0 || id >= sh.gPad) id = 0; gOne[i * sh.gPad + id] = 1.f; }
     std::fill(e->LOCAL->host.begin(), e->LOCAL->host.end(), 0.f);
     for (int i = 0; i < sh.lFields; i++) { int id = lids[i]; if (id < 0 || id >= sh.lPad) id = 0; e->LOCAL->host[i * sh.lPad + id] = 1.f; }
+    if (e->POSE && e->POSE_ON) {
+      if (posePresent && poseMask && (size_t)poseMaskN == e->POSE->n) {
+        memcpy(e->POSE->host.data(), poseMask, e->POSE->n * sizeof(float));
+        e->POSE_ON->host[0] = 1.f;
+      } else {
+        std::fill(e->POSE->host.begin(), e->POSE->host.end(), 0.f);
+        e->POSE_ON->host[0] = 0.f;
+      }
+    }
     globalProj(e->condW, gOne.data(), sh.gDim(), g.data());
     Rng rng{seed * 0x2545F4914F6CDD1Dull + 12345};
     rng.normals(e->X->host.data(), e->X->n);

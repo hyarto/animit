@@ -10,7 +10,7 @@ final class Native {
     static native String load(long h, String ctx, String cond, String vbias, int steps,
                               int latH, int latW, int imgH, int imgW, int gFields, int gPad, int lFields, int lPad);
     /** out = NHWC latent float[latH*latW*32]; stats = {npuMs, hostMs, totalMs}; returns null on success */
-    static native String generate(long h, long seed, int[] gids, int[] lids, float[] out, double[] stats);
+    static native String generate(long h, long seed, int[] gids, int[] lids, float[] poseMask, boolean posePresent, float[] out, double[] stats);
     /** TAEF2 decoder context (QNN); null on success */
     static native String loadVae(long h, String ctx);
     /** decode the latent of the last generate() call -> out = ARGB int[imgH*imgW]; ms = {npuMs}; null on success */

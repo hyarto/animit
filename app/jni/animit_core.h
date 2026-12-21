@@ -29,7 +29,8 @@ Engine* create(const std::string& libDir, std::string& err);
 std::string load(Engine*, const std::string& ctx, const std::string& cond, const std::string& vbias, int steps,
                  const Shape& shape = Shape{});
 // gids[gFields] / lids[lFields]: 1-based vocabulary ids, 0 = "not set".  out = NHWC latent [latH, latW, 32]
-std::string generate(Engine*, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st);
+std::string generate(Engine*, uint64_t seed, const int* gids, const int* lids, float* outNHWC, Stats* st,
+                     const float* poseMask = nullptr, int poseMaskN = 0, bool posePresent = false);
 // TAEF2 decoder as a second QNN graph (lat[1,32,latH,latW] -> rgb[1,3,imgH,imgW]); decodeLast() decodes the latent of
 // the last generate() call into packed ARGB (imgH*imgW ints), ms = NPU time.
 std::string loadVae(Engine*, const std::string& ctx);
