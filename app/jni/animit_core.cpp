@@ -139,7 +139,7 @@ class Engine {
 
   // model
   struct Model { std::vector<uint8_t> ctxBytes; Qnn_ContextHandle_t ctx = nullptr; Qnn_GraphHandle_t graph = nullptr; std::vector<TensorIO> in, out; };
-  Model dit, vae; bool vaeLoaded = false; std::vector<float> lastLat;   // lastLat = final DiT latent, NCHW
+  Model dit, vae, sr; bool vaeLoaded = false, srLoaded = false; std::vector<float> lastLat;   // lastLat = final DiT latent, NCHW
   TensorIO *X = nullptr, *COND = nullptr, *LOCAL = nullptr, *V = nullptr, *POSE = nullptr, *POSE_ON = nullptr;
   std::vector<float> condW, vbias; int steps = 6; bool loaded = false;
   Shape sh;
@@ -266,7 +266,7 @@ class Engine {
   }
 
   ~Engine() {
-    unloadModel(dit); unloadModel(vae); perfBurst(false);
+    unloadModel(dit); unloadModel(sr); unloadModel(vae); perfBurst(false);
     if (device && Q.deviceFree) Q.deviceFree(device);
     if (backend && Q.backendFree) Q.backendFree(backend);
     if (log && Q.logFree) Q.logFree(log);
@@ -366,6 +366,45 @@ std::string decodeLast(Engine* e, int* argb, double* ms) {
     const float* o = e->vae.out[0].host.data(); const size_t pl = (size_t)sh.imgN();   // planar RGB -> packed ARGB
     auto q = [](float v) { int x = (int)((v + 1.f) * 127.5f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
     for (size_t i = 0; i < pl; i++) argb[i] = (int)(0xFF000000u | (q(o[i]) << 16) | (q(o[pl + i]) << 8) | q(o[2 * pl + i]));
+    if (ms) *ms = t;
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+std::string loadSr(Engine* e, const std::string& ctx) {
+  try {
+    e->srLoaded = false;
+    e->loadModel(e->sr, ctx);
+    size_t inN = (size_t)(3 * e->sh.imgN()), outN = (size_t)(3 * 4 * e->sh.imgN());
+    if (e->sr.in.size() != 1 || e->sr.in[0].n != inN || e->sr.out.size() != 1 || e->sr.out[0].n != outN)
+      fail("unexpected SR graph I/O sizes (in=%zu/%zu, out=%zu/%zu)",
+           e->sr.in.empty() ? 0 : e->sr.in[0].n, inN, e->sr.out.empty() ? 0 : e->sr.out[0].n, outN);
+    std::fill(e->sr.in[0].host.begin(), e->sr.in[0].host.end(), 0.f);
+    e->perfBurst(true); e->execOnce(e->sr);
+    e->srLoaded = true;
+    return "";
+  } catch (const std::exception& ex) { return ex.what(); }
+}
+
+std::string runSr(Engine* e, const int* inArgb, int* outArgb, double* ms) {
+  try {
+    if (!e->srLoaded) fail("SR not loaded");
+    const size_t pl = (size_t)e->sh.imgN();
+    const size_t pl2 = pl * 4;
+    float* inp = e->sr.in[0].host.data();
+    constexpr float kInv = 1.f / 127.5f;
+    for (size_t i = 0; i < pl; i++) {
+      uint32_t p = (uint32_t)inArgb[i];
+      inp[i] = ((p >> 16) & 0xFF) * kInv - 1.f;
+      inp[pl + i] = ((p >> 8) & 0xFF) * kInv - 1.f;
+      inp[2 * pl + i] = (p & 0xFF) * kInv - 1.f;
+    }
+    e->perfBurst(true);
+    double t = e->execOnce(e->sr);
+    const float* o = e->sr.out[0].host.data();
+    auto q = [](float v) { int x = (int)((v + 1.f) * 127.5f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
+    for (size_t i = 0; i < pl2; i++)
+      outArgb[i] = (int)(0xFF000000u | (q(o[i]) << 16) | (q(o[pl2 + i]) << 8) | q(o[2 * pl2 + i]));
     if (ms) *ms = t;
     return "";
   } catch (const std::exception& ex) { return ex.what(); }

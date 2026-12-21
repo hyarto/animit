@@ -35,6 +35,9 @@ std::string generate(Engine*, uint64_t seed, const int* gids, const int* lids, f
 // the last generate() call into packed ARGB (imgH*imgW ints), ms = NPU time.
 std::string loadVae(Engine*, const std::string& ctx);
 std::string decodeLast(Engine*, int* argb, double* ms);
+// 2x Super-Resolution graph (rgb[1,3,imgH,imgW] -> hr[1,3,2*imgH,2*imgW]); ARGB in/out, ms = NPU time.
+std::string loadSr(Engine*, const std::string& ctx);
+std::string runSr(Engine*, const int* inArgb, int* outArgb, double* ms);
 const Shape& shape(const Engine*);
 void setPerf(Engine*, bool burst);
 void destroy(Engine*);

@@ -68,6 +68,24 @@ JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_decodeLast(JNIEnv* env, 
   return nullptr;
 }
 
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_loadSr(JNIEnv* env, jclass, jlong h, jstring ctx) {
+  return jstr(env, animit::loadSr((animit::Engine*)h, str(env, ctx)));
+}
+
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_runSr(JNIEnv* env, jclass, jlong h, jintArray inPx, jintArray outPx, jdoubleArray ms) {
+  auto* e = (animit::Engine*)h;
+  const auto& sh = animit::shape(e);
+  static thread_local std::vector<int> inBuf, outBuf;
+  inBuf.resize(sh.imgN()); outBuf.resize(sh.imgN() * 4);
+  env->GetIntArrayRegion(inPx, 0, sh.imgN(), inBuf.data());
+  double t = 0;
+  std::string err = animit::runSr(e, inBuf.data(), outBuf.data(), &t);
+  if (!err.empty()) return jstr(env, err);
+  env->SetIntArrayRegion(outPx, 0, sh.imgN() * 4, outBuf.data());
+  if (ms) env->SetDoubleArrayRegion(ms, 0, 1, &t);
+  return nullptr;
+}
+
 JNIEXPORT void JNICALL Java_com_hyarto_animit_Native_setPerf(JNIEnv*, jclass, jlong h, jboolean on) { animit::setPerf((animit::Engine*)h, on); }
 JNIEXPORT void JNICALL Java_com_hyarto_animit_Native_destroy(JNIEnv*, jclass, jlong h) { animit::destroy((animit::Engine*)h); }
 

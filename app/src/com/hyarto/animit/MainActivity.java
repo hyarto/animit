@@ -692,18 +692,20 @@ public class MainActivity extends Activity {
 
     private void openViewer(Generator.Item it) {
         viewerItem = it;
-        Bitmap b = bitmapOf(it); if (b == null) return;
+        Bitmap b = it.hdBmp != null ? it.hdBmp : bitmapOf(it); if (b == null) return;
         viewerImg.setRatio((float) b.getHeight() / b.getWidth());
         // keep it fully on screen: limit the width so that the image height <= ~68 % of the window
         int maxH = (int) (rootFrame.getHeight() * 0.68f), w = rootFrame.getWidth() - dp(28);
         int wanted = Math.min(w, (int) (maxH / ((float) b.getHeight() / b.getWidth())));
         viewerImg.setFixedWidth(wanted);
         viewerImg.setImageBitmap(b);
-        viewerCap.setText(it.caption + "\n\n" + it.info);
+        String hdTag = it.hdBmp != null ? String.format(" \u00b7 HD %d\u00d7%d (SR %.0f ms)", it.hdBmp.getWidth(), it.hdBmp.getHeight(), it.hdMs) : "";
+        viewerCap.setText(it.caption + "\n\n" + it.info + hdTag);
         viewerLike.setText(it.liked ? "\u2665  Liked" : "\u2661  Like");
         boolean canRepose = ("legit".equals(feed.id) || "portrait".equals(feed.id)) && gen != null;
         viewerRepose.setVisibility(canRepose ? View.VISIBLE : View.GONE);
         viewerRepose.setEnabled(true); viewerRepose.setText("\u21bb  Repose");
+        if ("portrait".equals(feed.id) && it.hdBmp == null && gen != null) upscaleViewerItem(it);
         viewerLayer.animate().cancel(); viewerBox.animate().cancel();
         viewerLayer.setAlpha(0f); viewerLayer.setVisibility(View.VISIBLE);
         viewerBox.setScaleX(0.86f); viewerBox.setScaleY(0.86f); viewerBox.setTranslationY(dp(36)); viewerBox.setAlpha(0f);
@@ -881,7 +883,7 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.5.1 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.6.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }
@@ -897,8 +899,20 @@ public class MainActivity extends Activity {
                 viewerCap.setText(updated.caption + "\n\n" + updated.info);
                 viewerRepose.setEnabled(true);
                 viewerRepose.setText("\u21bb  Repose");
+                if ("portrait".equals(feed.id)) upscaleViewerItem(updated);
             }
             adapter.notifyDataSetChanged();
+        }));
+    }
+
+    private void upscaleViewerItem(final Generator.Item target) {
+        if (target == null || gen == null) return;
+        gen.upscale(target, updated -> ui.post(() -> {
+            if (viewerItem == updated && viewerLayer.getVisibility() == View.VISIBLE && updated.hdBmp != null) {
+                viewerImg.setImageBitmap(updated.hdBmp);
+                String hdTag = String.format(" \u00b7 HD %d\u00d7%d (SR %.0f ms)", updated.hdBmp.getWidth(), updated.hdBmp.getHeight(), updated.hdMs);
+                viewerCap.setText(updated.caption + "\n\n" + updated.info + hdTag);
+            }
         }));
     }
 
