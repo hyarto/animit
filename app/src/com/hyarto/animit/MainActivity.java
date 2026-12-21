@@ -72,8 +72,10 @@ public class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
     private TextView status, feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
-    private int legitPoseMode; private boolean legitRounder, legitCoherent;
+    private int legitPoseMode, portraitPoseMode; private boolean legitRounder, legitCoherent;
     private LegRig.Spec customPose;
+    private PortraitRig.Spec customPortraitPose;
+    private TextView viewerRepose;
     private final ExecutorService decodePool = Executors.newFixedThreadPool(2);
     private static final Object PLACEHOLDER = new Object();
     private LinearLayout setupPanel; private TextView setupText; private GradientBar setupBar; private TextView setupBtn; private OrbView orb;
@@ -97,6 +99,10 @@ public class MainActivity extends Activity {
         legitCoherent = prefs.getBoolean("legit_coherent", false);
         customPose = new LegRig.Spec(prefs.getInt("lp_pose", 0), prefs.getInt("lp_build", 1), prefs.getInt("lp_shoe", 0),
                 prefs.getInt("lp_yaw", 0), prefs.getInt("lp_pitch", 0), 0, legitRounder);
+        portraitPoseMode = prefs.getInt("portrait_pose_mode", 0);
+        customPortraitPose = new PortraitRig.Spec(prefs.getInt("pp_hy", 0), prefs.getInt("pp_hp", 0), prefs.getInt("pp_hr", 0),
+                prefs.getInt("pp_ty", 0), prefs.getInt("pp_st", 0), prefs.getInt("pp_arm", 0), prefs.getBoolean("pp_mir", false),
+                prefs.getFloat("pp_hx", 0.50f), prefs.getFloat("pp_hyf", 0.28f), prefs.getFloat("pp_sc", 0.150f));
         loadFeedState(ModelStore.feedById(prefs.getString("feed", "anime")));
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -242,7 +248,7 @@ public class MainActivity extends Activity {
         modelChip = pill("", SURFACE, TEXT, this::chooseModel);
         vaeChip = pill("", SURFACE, TEXT, () -> setVaeGan(!vaeGan));
         styleChip = pill("", SURFACE, TEXT, this::chooseStyle);
-        poseChip = pill("", SURFACE, TEXT, this::showPoseEditor);
+        poseChip = pill("", SURFACE, TEXT, () -> { if ("portrait".equals(feed.id)) showPortraitPoseEditor(); else showPoseEditor(); });
         tasteChip = pill("", SURFACE, ACCENT, this::showSettings);
         for (TextView c : new TextView[]{feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip}) {
             c.setTextSize(12); c.setPadding(dp(13), dp(6), dp(13), dp(6));
@@ -321,6 +327,10 @@ public class MainActivity extends Activity {
         if ("legit".equals(feed.id)) {
             poseChip.setVisibility(View.VISIBLE);
             String pTxt = legitPoseMode == 2 ? "pose off" : legitPoseMode == 1 ? LegRig.POSE_NAMES[customPose.poseIdx] + " " + customPose.yaw + "\u00b0" : "random pose";
+            poseChip.setText("\u2b21 " + pTxt);
+        } else if ("portrait".equals(feed.id)) {
+            poseChip.setVisibility(View.VISIBLE);
+            String pTxt = portraitPoseMode == 2 ? "pose off" : portraitPoseMode == 1 ? PortraitRig.ARM_NAMES[customPortraitPose.armMode].replace('_', ' ') + " " + customPortraitPose.torsoYaw + "\u00b0" : "random pose";
             poseChip.setText("\u2b21 " + pTxt);
         } else poseChip.setVisibility(View.GONE);
         int n = taste.likes();
@@ -405,7 +415,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, portraitPoseMode, customPortraitPose, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -600,7 +610,7 @@ public class MainActivity extends Activity {
             heart.setText(it.liked ? "\u2665" : "\u2661"); heart.setTextColor(it.liked ? ACCENT : Color.WHITE);
             if (it.liked != likedShown) { likedShown = it.liked; if (it.liked) pop(heart); }
         }
-        boolean likedShown;
+        boolean likedShown; int boundRev = -1;
 
         void showPlaceholder(int idx) {
             loadToken++;
@@ -620,9 +630,9 @@ public class MainActivity extends Activity {
                 boundIdx = idx;
                 return;
             }
-            if (boundKey == it) { syncHeart(it); return; }       // nothing changed -> touch nothing (no flicker)
+            if (boundKey == it && boundRev == it.rev) { syncHeart(it); return; }       // nothing changed -> touch nothing (no flicker)
             boolean reveal = boundKey == PLACEHOLDER && boundIdx == idx;
-            boundKey = it; boundIdx = idx;
+            boundKey = it; boundIdx = idx; boundRev = it.rev;
             show(it, reveal);
         }
 
@@ -668,9 +678,11 @@ public class MainActivity extends Activity {
         box.addView(viewerCap);
         LinearLayout btns = new LinearLayout(this); btns.setGravity(Gravity.CENTER);
         viewerLike = pill("\u2661  Like", SURFACE2, ACCENT, () -> { if (viewerItem != null) toggleLike(viewerItem); });
+        viewerRepose = pill("\u21bb  Repose", ACCENT, Color.WHITE, this::reposeViewerItem);
         TextView sv = pill("Save", SURFACE2, TEXT, () -> { if (viewerItem != null) save(viewerItem); });
         TextView cl = pill("Close", SURFACE2, MUTED, this::closeViewer);
-        btns.addView(viewerLike, lp(-2, -2, 4, 0, 4, 0)); btns.addView(sv, lp(-2, -2, 4, 0, 4, 0)); btns.addView(cl, lp(-2, -2, 4, 0, 4, 0));
+        btns.addView(viewerLike, lp(-2, -2, 3, 0, 3, 0)); btns.addView(viewerRepose, lp(-2, -2, 3, 0, 3, 0));
+        btns.addView(sv, lp(-2, -2, 3, 0, 3, 0)); btns.addView(cl, lp(-2, -2, 3, 0, 3, 0));
         box.addView(btns);
         FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
         viewerLayer.addView(box, bp);
@@ -689,6 +701,9 @@ public class MainActivity extends Activity {
         viewerImg.setImageBitmap(b);
         viewerCap.setText(it.caption + "\n\n" + it.info);
         viewerLike.setText(it.liked ? "\u2665  Liked" : "\u2661  Like");
+        boolean canRepose = ("legit".equals(feed.id) || "portrait".equals(feed.id)) && gen != null;
+        viewerRepose.setVisibility(canRepose ? View.VISIBLE : View.GONE);
+        viewerRepose.setEnabled(true); viewerRepose.setText("\u21bb  Repose");
         viewerLayer.animate().cancel(); viewerBox.animate().cancel();
         viewerLayer.setAlpha(0f); viewerLayer.setVisibility(View.VISIBLE);
         viewerBox.setScaleX(0.86f); viewerBox.setScaleY(0.86f); viewerBox.setTranslationY(dp(36)); viewerBox.setAlpha(0f);
@@ -828,6 +843,13 @@ public class MainActivity extends Activity {
             lpCard.addView(swCoh);
         }
 
+        // --- portrait pose
+        if ("portrait".equals(feed.id)) {
+            LinearLayout ppCard = card("Portrait pose guidance", "3D hairless upper-body mannequin guidance. Randomizes every portrait or customize your own.");
+            String pMode = portraitPoseMode == 2 ? "Off" : portraitPoseMode == 1 ? "Custom (" + PortraitRig.ARM_NAMES[customPortraitPose.armMode].replace('_', ' ') + ", " + customPortraitPose.torsoYaw + "\u00b0)" : "Random";
+            ppCard.addView(optionRow(portraitPoseMode != 2, "Pose: " + pMode, "edit", this::showPortraitPoseEditor));
+        }
+
         // --- layout
         LinearLayout l = card("Feed layout", "Columns of the feed. You can also pinch the feed in / out.");
         LinearLayout seg = new LinearLayout(this);
@@ -859,9 +881,153 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.4.2 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.5.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
+    }
+
+    private void reposeViewerItem() {
+        final Generator.Item target = viewerItem;
+        if (target == null || gen == null) return;
+        viewerRepose.setEnabled(false);
+        viewerRepose.setText("Reposing\u2026");
+        gen.repose(target, updated -> ui.post(() -> {
+            if (viewerItem == updated && viewerLayer.getVisibility() == View.VISIBLE) {
+                if (updated.bmp != null) viewerImg.setImageBitmap(updated.bmp);
+                viewerCap.setText(updated.caption + "\n\n" + updated.info);
+                viewerRepose.setEnabled(true);
+                viewerRepose.setText("\u21bb  Repose");
+            }
+            adapter.notifyDataSetChanged();
+        }));
+    }
+
+    private void savePortraitPosePrefs() {
+        prefs.edit().putInt("portrait_pose_mode", portraitPoseMode)
+            .putInt("pp_hy", customPortraitPose.headYaw).putInt("pp_hp", customPortraitPose.headPitch)
+            .putInt("pp_hr", customPortraitPose.headRoll).putInt("pp_ty", customPortraitPose.torsoYaw)
+            .putInt("pp_st", customPortraitPose.shTilt).putInt("pp_arm", customPortraitPose.armMode)
+            .putBoolean("pp_mir", customPortraitPose.mirror)
+            .putFloat("pp_hx", customPortraitPose.headX).putFloat("pp_hyf", customPortraitPose.headY)
+            .putFloat("pp_sc", customPortraitPose.scale).apply();
+    }
+
+    private void showPortraitPoseEditor() {
+        final PortraitRig.Spec ed = customPortraitPose.copy();
+        final int[] mode = {portraitPoseMode};
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(16), dp(12), dp(16), dp(12));
+        box.setBackgroundColor(BG);
+        sv.addView(box);
+
+        TextView mLbl = tv("Pose mode", 12, MUTED); box.addView(mLbl);
+        LinearLayout mRow = new LinearLayout(this);
+        final TextView[] mBtns = new TextView[3];
+        String[] mNames = {"Random", "Custom", "Off"};
+        for (int i = 0; i < 3; i++) {
+            mBtns[i] = pill(mNames[i], mode[0] == i ? ACCENT : SURFACE2, mode[0] == i ? Color.WHITE : TEXT, null);
+            mRow.addView(mBtns[i], lp(0, -2, 0, 4, 6, 8)); ((LinearLayout.LayoutParams) mBtns[i].getLayoutParams()).weight = 1;
+        }
+        box.addView(mRow);
+
+        final ImageView prev = new ImageView(this);
+        prev.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        prev.setBackground(rounded(0xFF000000, 14));
+        roundClip(prev, 14);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(116), dp(232));
+        plp.gravity = Gravity.CENTER_HORIZONTAL; plp.setMargins(0, dp(4), 0, dp(4));
+        box.addView(prev, plp);
+        final TextView info = tv("", 11.5f, MUTED); info.setGravity(Gravity.CENTER); box.addView(info);
+
+        TextView aLbl = tv("Arm pose", 12, MUTED); aLbl.setPadding(0, dp(6), 0, 0); box.addView(aLbl);
+        final TextView[] aBtns = new TextView[PortraitRig.ARM_NAMES.length];
+        for (int r = 0; r < 2; r++) {
+            LinearLayout ar = new LinearLayout(this);
+            for (int c = 0; c < 2; c++) {
+                final int k = r * 2 + c;
+                aBtns[k] = pill(PortraitRig.ARM_NAMES[k].replace('_', ' '), ed.armMode == k ? ACCENT : SURFACE2, ed.armMode == k ? Color.WHITE : TEXT, null);
+                aBtns[k].setTextSize(11.5f); aBtns[k].setPadding(dp(8), dp(7), dp(8), dp(7));
+                ar.addView(aBtns[k], lp(0, -2, 0, 3, 4, 3)); ((LinearLayout.LayoutParams) aBtns[k].getLayoutParams()).weight = 1;
+            }
+            box.addView(ar);
+        }
+
+        final TextView tyLbl = tv("Torso yaw: " + ed.torsoYaw + "\u00b0   (drag preview to turn)", 12, MUTED); tyLbl.setPadding(0, dp(6), 0, 0); box.addView(tyLbl);
+        final SeekBar tyBar = new SeekBar(this); tyBar.setMax(76); tyBar.setProgress(ed.torsoYaw + 38); box.addView(tyBar);
+        final TextView hyLbl = tv("Head yaw: " + ed.headYaw + "\u00b0", 12, MUTED); box.addView(hyLbl);
+        final SeekBar hyBar = new SeekBar(this); hyBar.setMax(76); hyBar.setProgress(ed.headYaw + 38); box.addView(hyBar);
+        final TextView hrLbl = tv("Head tilt: " + ed.headRoll + "\u00b0", 12, MUTED); box.addView(hrLbl);
+        final SeekBar hrBar = new SeekBar(this); hrBar.setMax(32); hrBar.setProgress(ed.headRoll + 16); box.addView(hrBar);
+        final TextView scLbl = tv("Framing scale", 12, MUTED); box.addView(scLbl);
+        final SeekBar scBar = new SeekBar(this); scBar.setMax(50); scBar.setProgress(Math.round((ed.scale - 0.125f) * 1000f)); box.addView(scBar);
+
+        final Runnable refresh = () -> {
+            for (int i = 0; i < 3; i++) {
+                mBtns[i].setBackground(ripple(mode[0] == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                mBtns[i].setTextColor(mode[0] == i ? Color.WHITE : TEXT);
+            }
+            for (int i = 0; i < aBtns.length; i++) {
+                aBtns[i].setBackground(ripple(ed.armMode == i ? gradient(22, ACCENT, ACCENT2) : rounded(SURFACE2, 22), 22));
+                aBtns[i].setTextColor(ed.armMode == i ? Color.WHITE : TEXT);
+            }
+            tyLbl.setText("Torso yaw: " + ed.torsoYaw + "\u00b0   (drag preview to turn)");
+            hyLbl.setText("Head yaw: " + ed.headYaw + "\u00b0");
+            hrLbl.setText("Head tilt: " + ed.headRoll + "\u00b0");
+            prev.setImageBitmap(PortraitRig.toBitmap(PortraitRig.getMask(ed)));
+            info.setText(mode[0] == 2 ? "Pose guidance OFF" : mode[0] == 0 ? "Random upper-body pose per image" : "Custom \u00b7 " + PortraitRig.ARM_NAMES[ed.armMode].replace('_', ' '));
+        };
+
+        for (int i = 0; i < 3; i++) { final int k = i; mBtns[i].setOnClickListener(v -> { mode[0] = k; refresh.run(); }); }
+        for (int i = 0; i < aBtns.length; i++) { final int k = i; aBtns[i].setOnClickListener(v -> { ed.armMode = k; ed.mirror = !ed.mirror; mode[0] = 1; refresh.run(); }); }
+        tyBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) { if (u) { ed.torsoYaw = p - 38; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        hyBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) { if (u) { ed.headYaw = p - 38; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        hrBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) { if (u) { ed.headRoll = p - 16; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        scBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean u) { if (u) { ed.scale = 0.125f + p * 0.001f; mode[0] = 1; refresh.run(); } }
+            @Override public void onStartTrackingTouch(SeekBar sb) {} @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+
+        final float[] lastTouch = {0, 0};
+        prev.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) { lastTouch[0] = ev.getX(); lastTouch[1] = ev.getY(); v.getParent().requestDisallowInterceptTouchEvent(true); return true; }
+            if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                int dx = Math.round((ev.getX() - lastTouch[0]) * 0.45f);
+                int dy = Math.round((ev.getY() - lastTouch[1]) * 0.25f);
+                if (dx != 0 || dy != 0) {
+                    lastTouch[0] = ev.getX(); lastTouch[1] = ev.getY();
+                    ed.torsoYaw = Math.max(-38, Math.min(38, ed.torsoYaw + dx));
+                    ed.headYaw = Math.max(-38, Math.min(38, ed.headYaw + dx));
+                    ed.headPitch = Math.max(-16, Math.min(16, ed.headPitch + dy));
+                    tyBar.setProgress(ed.torsoYaw + 38); hyBar.setProgress(ed.headYaw + 38);
+                    mode[0] = 1; refresh.run();
+                }
+                return true;
+            }
+            return false;
+        });
+
+        refresh.run();
+        new AlertDialog.Builder(this).setTitle("Portrait Pose Guidance").setView(sv)
+            .setNeutralButton("Randomize", (d, w) -> {
+                PortraitRig.Result r = PortraitRig.pickRandom(new java.util.Random(System.nanoTime()));
+                customPortraitPose = r.spec; portraitPoseMode = 1; savePortraitPosePrefs();
+                refreshChips(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); startOrSetup();
+            })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply", (d, w) -> {
+                portraitPoseMode = mode[0]; customPortraitPose = ed; savePortraitPosePrefs();
+                refreshChips(); if (settingsLayer.getVisibility() == View.VISIBLE) renderSettings(); startOrSetup();
+            }).show();
     }
 
     private void savePosePrefs() {

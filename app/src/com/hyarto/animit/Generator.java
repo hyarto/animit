@@ -11,6 +11,7 @@ import java.util.Random;
 final class Generator extends Thread {
     static final class Item {
         long seed; int[] g, l; String caption, info; File file; Bitmap bmp; boolean liked; double genMs;
+        int rev = 0;
     }
 
     interface Listener {
@@ -19,25 +20,66 @@ final class Generator extends Thread {
         void onError(String e);
     }
 
+    interface ReposeCallback {
+        void onReposed(Item it);
+    }
+
     private final Context ctx; private final ModelStore.Feed feed; private final ModelStore.Spec spec;
     private final Schema schema; private final Taste taste; private final int style; private final boolean ganVae;
     private final int poseMode; private final LegRig.Spec customPose; private final boolean rounderRig, coherentRecipes;
+    private final int portraitPoseMode; private final PortraitRig.Spec customPortraitPose;
     private final Listener lis; private final Generator prev;
     private final Object lock = new Object();
     private int wanted = 0, produced = 0; private boolean paused = false, stop = false;
+    private Item reposeItem = null; private ReposeCallback reposeCb = null;
 
     Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, boolean ganVae,
-              int poseMode, LegRig.Spec customPose, boolean rounderRig, boolean coherentRecipes, Listener l, Generator prev) {
+              int poseMode, LegRig.Spec customPose, boolean rounderRig, boolean coherentRecipes,
+              int portraitPoseMode, PortraitRig.Spec customPortraitPose, Listener l, Generator prev) {
         super("animit-gen");
         this.ctx = c.getApplicationContext(); this.feed = feed; this.spec = spec;
         this.schema = schema; this.taste = taste; this.style = style; this.ganVae = ganVae;
         this.poseMode = poseMode; this.customPose = customPose; this.rounderRig = rounderRig; this.coherentRecipes = coherentRecipes;
+        this.portraitPoseMode = portraitPoseMode; this.customPortraitPose = customPortraitPose;
         this.lis = l; this.prev = prev;
     }
 
     void want(int n) { synchronized (lock) { if (n > wanted) { wanted = n; lock.notifyAll(); } } }
     void pause(boolean p) { synchronized (lock) { paused = p; lock.notifyAll(); } }
     void shutdown() { synchronized (lock) { stop = true; lock.notifyAll(); } }
+    void repose(Item it, ReposeCallback cb) {
+        synchronized (lock) { reposeItem = it; reposeCb = cb; lock.notifyAll(); }
+    }
+
+    private float[] buildPoseMask(Random rnd, int[] l, boolean forceRandom) {
+        if ("legit".equals(feed.id)) {
+            if (!forceRandom && poseMode == 2) return null;
+            int lbIdx = schema.localIndex("leg_build"), stIdx = schema.localIndex("shoe_type"), lpIdx = schema.localIndex("leg_pose");
+            LegRig.Spec ps; float[] mask;
+            if (!forceRandom && poseMode == 1 && customPose != null) {
+                ps = customPose.copy(); ps.rounder = rounderRig;
+                mask = LegRig.getMask(ps);
+            } else {
+                int bIdx = LegRig.buildIndexOf(schema.localValStr(lbIdx, lbIdx >= 0 ? l[lbIdx] : 0));
+                int sIdx = LegRig.shoeIndexOf(schema.localValStr(stIdx, stIdx >= 0 ? l[stIdx] : 0));
+                LegRig.Result pr = LegRig.pickRandom(rnd, bIdx, sIdx, rounderRig);
+                ps = pr.spec; mask = pr.mask;
+            }
+            if (mask != null && lpIdx >= 0) {
+                int lpId = schema.localValId(lpIdx, LegRig.POSE_LEG_POSE[ps.poseIdx]);
+                if (lpId > 0) l[lpIdx] = lpId;
+            }
+            return mask;
+        }
+        if ("portrait".equals(feed.id)) {
+            if (!forceRandom && portraitPoseMode == 2) return null;
+            if (!forceRandom && portraitPoseMode == 1 && customPortraitPose != null) {
+                return PortraitRig.getMask(customPortraitPose);
+            }
+            return PortraitRig.pickRandom(rnd).mask;
+        }
+        return null;
+    }
 
     @Override public void run() {
         long h = 0; Decoder dec = null;
@@ -60,7 +102,7 @@ final class Generator extends Thread {
                 npuVae = ve == null; vaeNote = npuVae ? (useGan ? "GAN VAE on NPU" : "VAE on NPU") : "VAE NPU failed (" + ve + ")";
             } catch (Throwable t) { vaeNote = "VAE NPU failed (" + t + ")"; }
             if (!npuVae) {
-                if (feed.cpuVaeFallback) dec = new Decoder(ctx);       // LiteRT CPU fallback (anime only)
+                if (feed.cpuVaeFallback) dec = new Decoder(ctx);
                 else { lis.onError(vaeNote); return; }
             }
             lis.onStatus(String.format("%s \u00b7 %s ready (%.1fs) \u00b7 %s", feed.label, spec.label, (System.nanoTime() - t0) / 1e9, vaeNote));
@@ -71,38 +113,27 @@ final class Generator extends Thread {
             File dir = new File(ctx.getCacheDir(), "feed"); dir.mkdirs();
             String tag = feed.id + "_" + Long.toHexString(System.nanoTime());
             while (true) {
+                Item rpTarget = null; ReposeCallback rpCb = null;
                 synchronized (lock) {
                     boolean idled = false;
-                    while (!stop && (paused || produced >= wanted)) {
+                    while (!stop && reposeItem == null && (paused || produced >= wanted)) {
                         if (!idled) { Native.setPerf(h, false); idled = true; }
                         lock.wait();
                     }
                     if (stop) break;
-                }
-                Item it = new Item();
-                it.seed = rnd.nextLong() & 0x7fffffffffffL;
-                int[][] gl = taste.sample(rnd, style, coherentRecipes); it.g = gl[0]; it.l = gl[1];
-                float[] poseMask = null; boolean poseOn = false;
-                if ("legit".equals(feed.id) && poseMode != 2) {
-                    int lbIdx = schema.localIndex("leg_build"), stIdx = schema.localIndex("shoe_type"), lpIdx = schema.localIndex("leg_pose");
-                    LegRig.Spec ps;
-                    if (poseMode == 1 && customPose != null) {
-                        ps = customPose.copy(); ps.rounder = rounderRig;
-                        poseMask = LegRig.getMask(ps);
-                    } else {
-                        int bIdx = LegRig.buildIndexOf(schema.localValStr(lbIdx, lbIdx >= 0 ? it.l[lbIdx] : 0));
-                        int sIdx = LegRig.shoeIndexOf(schema.localValStr(stIdx, stIdx >= 0 ? it.l[stIdx] : 0));
-                        LegRig.Result pr = LegRig.pickRandom(rnd, bIdx, sIdx, rounderRig);
-                        ps = pr.spec; poseMask = pr.mask;
-                    }
-                    if (poseMask != null) {
-                        poseOn = true;
-                        if (lpIdx >= 0) {
-                            int lpId = schema.localValId(lpIdx, LegRig.POSE_LEG_POSE[ps.poseIdx]);
-                            if (lpId > 0) it.l[lpIdx] = lpId;
-                        }
+                    if (reposeItem != null) {
+                        rpTarget = reposeItem; rpCb = reposeCb;
+                        reposeItem = null; reposeCb = null;
                     }
                 }
+                boolean isRepose = rpTarget != null;
+                Item it = isRepose ? rpTarget : new Item();
+                if (!isRepose) {
+                    it.seed = rnd.nextLong() & 0x7fffffffffffL;
+                    int[][] gl = taste.sample(rnd, style, coherentRecipes); it.g = gl[0]; it.l = gl[1];
+                }
+                float[] poseMask = buildPoseMask(rnd, it.l, isRepose);
+                boolean poseOn = poseMask != null;
                 it.caption = schema.caption(it.g, it.l);
                 String ge = Native.generate(h, it.seed, it.g, it.l, poseMask, poseOn, lat, st);
                 if (ge != null) { lis.onError("Generate failed: " + ge); return; }
@@ -118,11 +149,16 @@ final class Generator extends Thread {
                     vae = String.format("VAE %.0f ms (CPU)", (System.nanoTime() - t1) / 1e6);
                 }
                 it.genMs = st[2];
-                it.file = new File(dir, tag + "_" + produced + ".jpg");
+                if (!isRepose || it.file == null) it.file = new File(dir, tag + "_" + produced + ".jpg");
                 try (FileOutputStream fo = new FileOutputStream(it.file)) { it.bmp.compress(Bitmap.CompressFormat.JPEG, 95, fo); }
                 it.info = String.format("seed %d \u00b7 DiT %.0f ms (NPU %.0f) + %s", it.seed, st[2], st[0], vae);
-                synchronized (lock) { produced++; }
-                lis.onItem(it);
+                if (isRepose) {
+                    it.rev++;
+                    if (rpCb != null) rpCb.onReposed(it);
+                } else {
+                    synchronized (lock) { produced++; }
+                    lis.onItem(it);
+                }
             }
         } catch (InterruptedException ie) {
             // shutdown
