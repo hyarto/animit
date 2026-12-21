@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
     private TextView status, feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
-    private int legitPoseMode, portraitPoseMode; private boolean legitRounder, legitCoherent;
+    private int legitPoseMode, portraitPoseMode; private boolean legitRounder, legitCoherent, portraitInDistRepose;
     private LegRig.Spec customPose;
     private PortraitRig.Spec customPortraitPose;
     private TextView viewerRepose;
@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
         customPose = new LegRig.Spec(prefs.getInt("lp_pose", 0), prefs.getInt("lp_build", 1), prefs.getInt("lp_shoe", 0),
                 prefs.getInt("lp_yaw", 0), prefs.getInt("lp_pitch", 0), 0, legitRounder);
         portraitPoseMode = prefs.getInt("portrait_pose_mode", 0);
+        portraitInDistRepose = prefs.getBoolean("portrait_indist_repose", false);
         customPortraitPose = new PortraitRig.Spec(prefs.getInt("pp_hy", 0), prefs.getInt("pp_hp", 0), prefs.getInt("pp_hr", 0),
                 prefs.getInt("pp_ty", 0), prefs.getInt("pp_st", 0), prefs.getInt("pp_arm", 0), prefs.getBoolean("pp_mir", false),
                 prefs.getFloat("pp_hx", 0.50f), prefs.getFloat("pp_hyf", 0.28f), prefs.getFloat("pp_sc", 0.150f));
@@ -127,6 +128,7 @@ public class MainActivity extends Activity {
         try {
             schema = new Schema(readAsset(f.attrAsset), f.styleField);
             if ("legit".equals(f.id)) schema.loadRecipes(readAssetBytes("recipes-legit.bin"));
+            if ("portrait".equals(f.id)) PortraitRig.loadBank(readAssetBytes("portrait-poses.bin"));
         } catch (Exception e) { throw new RuntimeException(e); }
         taste = new Taste(schema, prefs, f.id);
         if (!schema.hasStyles() || styleIdx > schema.styles().length) styleIdx = 0;
@@ -415,7 +417,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, portraitPoseMode, customPortraitPose, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, portraitPoseMode, customPortraitPose, portraitInDistRepose, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -850,6 +852,9 @@ public class MainActivity extends Activity {
             LinearLayout ppCard = card("Portrait pose guidance", "3D hairless upper-body mannequin guidance. Randomizes every portrait or customize your own.");
             String pMode = portraitPoseMode == 2 ? "Off" : portraitPoseMode == 1 ? "Custom (" + PortraitRig.ARM_NAMES[customPortraitPose.armMode].replace('_', ' ') + ", " + customPortraitPose.torsoYaw + "\u00b0)" : "Random";
             ppCard.addView(optionRow(portraitPoseMode != 2, "Pose: " + pMode, "edit", this::showPortraitPoseEditor));
+            Switch swIdr = new Switch(this); swIdr.setText("In-distribution repose (\u771f\u5b9e\u5206\u5e03\u5185 Repose)"); swIdr.setTextColor(TEXT); swIdr.setTextSize(13.5f); swIdr.setChecked(portraitInDistRepose);
+            swIdr.setOnCheckedChangeListener((b, on) -> { portraitInDistRepose = on; prefs.edit().putBoolean("portrait_indist_repose", on).apply(); if (gen != null) gen.setPortraitInDistRepose(on); });
+            ppCard.addView(swIdr);
         }
 
         // --- layout
@@ -883,7 +888,7 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.6.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.6.1 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }

@@ -64,6 +64,49 @@ final class PortraitRig {
         return m;
     }
 
+    private static byte[] BANK = null;
+    private static int BANK_N = 0;
+
+    static void loadBank(byte[] data) {
+        if (data == null || data.length < 18) return;
+        int magic = (data[0] & 0xFF) | ((data[1] & 0xFF) << 8) | ((data[2] & 0xFF) << 16) | ((data[3] & 0xFF) << 24);
+        int count = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8) | ((data[6] & 0xFF) << 16) | ((data[7] & 0xFF) << 24);
+        if (magic != 0x50504F53 || count <= 0 || data.length < 8 + count * 10) return;
+        BANK = data;
+        BANK_N = count;
+    }
+
+    /** Sample from the empirical Japanese-UpperPortrait-400K training pose distribution (with tiny micro-jitter). */
+    static Result pickInDistribution(Random rnd) {
+        if (BANK == null || BANK_N <= 0) return pickRandom(rnd);
+        int idx = rnd.nextInt(BANK_N);
+        int off = 8 + idx * 10;
+        int hy = BANK[off];
+        int hp = BANK[off + 1];
+        int hr = BANK[off + 2];
+        int ty = BANK[off + 3];
+        int st = BANK[off + 4];
+        float hx = (BANK[off + 5] & 0xFF) / 255f;
+        float hyf = (BANK[off + 6] & 0xFF) / 255f;
+        float sc = (BANK[off + 7] & 0xFF) / 1000f;
+        int am = BANK[off + 8] & 0xFF;
+        boolean mir = (BANK[off + 9] & 0xFF) != 0;
+        // 50% symmetric horizontal mirror + tiny continuous micro-jitter
+        if (rnd.nextBoolean()) {
+            hy = -hy; hr = -hr; ty = -ty; st = -st; hx = 1f - hx; mir = !mir;
+        }
+        hy = Math.max(-45, Math.min(45, hy + Math.round(u(rnd, -2f, 2f))));
+        hp = Math.max(-20, Math.min(20, hp + Math.round(u(rnd, -1.5f, 1.5f))));
+        hr = Math.max(-22, Math.min(22, hr + Math.round(u(rnd, -2f, 2f))));
+        ty = Math.max(-45, Math.min(45, ty + Math.round(u(rnd, -2f, 2f))));
+        st = Math.max(-14, Math.min(14, st + Math.round(u(rnd, -1.5f, 1.5f))));
+        hx = Math.max(0.32f, Math.min(0.68f, hx + u(rnd, -0.01f, 0.01f)));
+        hyf = Math.max(0.16f, Math.min(0.42f, hyf + u(rnd, -0.01f, 0.01f)));
+        sc = Math.max(0.11f, Math.min(0.24f, sc + u(rnd, -0.005f, 0.005f)));
+        Spec sp = new Spec(hy, hp, hr, ty, st, Math.min(3, am), mir, hx, hyf, sc);
+        return new Result(sp, render(sp));
+    }
+
     /** True continuous random upper-body portrait pose & framing. */
     static Result pickRandom(Random rnd) {
         int hy = Math.round(u(rnd, -34f, 34f));

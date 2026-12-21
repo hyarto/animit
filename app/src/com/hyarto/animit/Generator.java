@@ -29,6 +29,7 @@ final class Generator extends Thread {
     private final Schema schema; private final Taste taste; private final int style; private final boolean ganVae;
     private final int poseMode; private final LegRig.Spec customPose; private final boolean rounderRig, coherentRecipes;
     private final int portraitPoseMode; private final PortraitRig.Spec customPortraitPose;
+    private volatile boolean portraitInDistRepose;
     private final Listener lis; private final Generator prev;
     private final Object lock = new Object();
     private int wanted = 0, produced = 0; private boolean paused = false, stop = false;
@@ -37,14 +38,17 @@ final class Generator extends Thread {
 
     Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, boolean ganVae,
               int poseMode, LegRig.Spec customPose, boolean rounderRig, boolean coherentRecipes,
-              int portraitPoseMode, PortraitRig.Spec customPortraitPose, Listener l, Generator prev) {
+              int portraitPoseMode, PortraitRig.Spec customPortraitPose, boolean portraitInDistRepose, Listener l, Generator prev) {
         super("animit-gen");
         this.ctx = c.getApplicationContext(); this.feed = feed; this.spec = spec;
         this.schema = schema; this.taste = taste; this.style = style; this.ganVae = ganVae;
         this.poseMode = poseMode; this.customPose = customPose; this.rounderRig = rounderRig; this.coherentRecipes = coherentRecipes;
         this.portraitPoseMode = portraitPoseMode; this.customPortraitPose = customPortraitPose;
+        this.portraitInDistRepose = portraitInDistRepose;
         this.lis = l; this.prev = prev;
     }
+
+    void setPortraitInDistRepose(boolean on) { this.portraitInDistRepose = on; }
 
     void want(int n) { synchronized (lock) { if (n > wanted) { wanted = n; lock.notifyAll(); } } }
     void pause(boolean p) { synchronized (lock) { paused = p; lock.notifyAll(); } }
@@ -80,6 +84,9 @@ final class Generator extends Thread {
             if (!forceRandom && portraitPoseMode == 2) return null;
             if (!forceRandom && portraitPoseMode == 1 && customPortraitPose != null) {
                 return PortraitRig.getMask(customPortraitPose);
+            }
+            if (forceRandom && portraitInDistRepose) {
+                return PortraitRig.pickInDistribution(rnd).mask;
             }
             return PortraitRig.pickRandom(rnd).mask;
         }
