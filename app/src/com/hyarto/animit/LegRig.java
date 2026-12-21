@@ -8,16 +8,19 @@ import java.util.Map;
 import java.util.Random;
 
 /**
- * Procedural 3D lower-body leg-and-foot pose rig (Java port of Legit-DiT-LiteRT legrig.ts).
- * Supports both:
- *   - Rounder (v2): anatomical Catmull-Rom profile + morphological closing/rounding + 2px Gaussian feather
- *   - Training rig (v1): direct coverage >= 0.10 silhouette + 2px Gaussian feather (matches Python leg_rig.py)
+ * Procedural 3D lower-body leg-and-foot pose rig.
+ * Supports:
+ *   - Rounder (v2): anatomically asymmetric hip/glute/quad/calf/ankle silhouette with seamless
+ *     pelvis-to-thigh blend + morphological fillet + 2px Gaussian feather.
+ *   - Training rig (v1): direct coverage >= 0.10 silhouette + 2px Gaussian feather (matches Python leg_rig.py).
+ *   - True continuous random pose synthesis across stance, stride, cross, tiptoe, and lifted-leg
+ *     families with continuous camera yaw/pitch and 50% left/right mirroring.
  */
 final class LegRig {
     static final int MASK_W = 96, MASK_H = 144;
     static final float FEATHER_RADIUS = 2.0f;
     private static final float FEMUR = 0.447f, SHIN = 0.415f;
-    private static final int N_RING = 28;
+    private static final int N_RING = 36;
     private static final float[] COS_A = new float[N_RING], SIN_A = new float[N_RING];
     static {
         for (int i = 0; i < N_RING; i++) {
@@ -32,13 +35,13 @@ final class LegRig {
     static final String[] BUILDS = {"slim", "athletic", "curvy"};
     static final float[] BUILD_SCALE = {0.86f, 1.0f, 1.16f};
     static final String[] SHOES = {"flat", "sneaker", "heel", "boot"};
-    static final int[][] VIEWS = {{0, 0}, {-18, 0}, {18, 0}, {-32, 3}, {32, -3}, {10, 6}};
 
     static final class Foot {
         float x, y, lift, yaw, pitch, kneeYaw;
         Foot(float x, float y, float lift, float yaw, float pitch, float kneeYaw) {
             this.x = x; this.y = y; this.lift = lift; this.yaw = yaw; this.pitch = pitch; this.kneeYaw = kneeYaw;
         }
+        Foot mirrorX() { return new Foot(-x, y, lift, -yaw, pitch, -kneeYaw); }
     }
 
     static final class Pose {
@@ -65,7 +68,7 @@ final class LegRig {
         int yaw;       // -45..45 deg
         int pitch;     // -8..8 deg
         int jitter;    // 0 = exact preset
-        boolean rounder; // true = LiteRT v2 rounder, false = Training rig v1
+        boolean rounder; // true = realistic rounder v2, false = training rig v1
 
         Spec(int poseIdx, int buildIdx, int shoeIdx, int yaw, int pitch, int jitter, boolean rounder) {
             this.poseIdx = poseIdx; this.buildIdx = buildIdx; this.shoeIdx = shoeIdx;
@@ -108,16 +111,85 @@ final class LegRig {
         return m;
     }
 
+    /** True continuous random pose & camera generator (fresh unique pose on every call). */
     static Result pickRandom(Random rnd, int buildIdx, int shoeIdx, boolean rounder) {
-        int total = PRESETS.length * VIEWS.length;
-        int start = rnd.nextInt(total);
-        for (int n = 0; n < total; n++) {
-            int idx = (start + n) % total;
-            int pi = idx / VIEWS.length, vi = idx % VIEWS.length;
-            int jitter = rnd.nextFloat() < 0.65f ? (1 + rnd.nextInt(5000)) : 0;
-            Spec s = new Spec(pi, buildIdx, shoeIdx, VIEWS[vi][0], VIEWS[vi][1], jitter, rounder);
-            float[] m = getMask(s);
-            if (m != null) return new Result(s, m);
+        float baseScale = BUILD_SCALE[Math.max(0, Math.min(2, buildIdx))];
+        for (int attempt = 0; attempt < 48; attempt++) {
+            float scale = baseScale * u(rnd, 0.94f, 1.06f);
+            float fam = rnd.nextFloat();
+            boolean mirror = rnd.nextBoolean();
+            float mSign = mirror ? -1f : 1f;
+            Foot lf, rf;
+            float px, py = u(rnd, -0.02f, 0.02f), pz, pyaw;
+            int poseIdx;
+
+            if (fam < 0.25f) {
+                // Continuous standing / weight-shift / narrow-to-wide stance
+                float st = u(rnd, 0.105f, 0.228f);
+                float dy = u(rnd, -0.085f, 0.085f);
+                lf = new Foot(-st + u(rnd, -0.02f, 0.02f), dy, 0f, u(rnd, -22f, 4f), 0f, u(rnd, -10f, 10f));
+                rf = new Foot(st + u(rnd, -0.02f, 0.02f), -dy + u(rnd, -0.04f, 0.04f), 0f, u(rnd, -4f, 22f), 0f, u(rnd, -10f, 10f));
+                px = u(rnd, -0.048f, 0.048f);
+                pz = u(rnd, 0.934f, 0.964f);
+                pyaw = u(rnd, -15f, 15f);
+                poseIdx = st < 0.155f ? 0 : 1;
+            } else if (fam < 0.50f) {
+                // Continuous walking / stride / staggered
+                float st = u(rnd, 0.108f, 0.192f);
+                float stride = u(rnd, 0.08f, 0.235f);
+                float backPitch = rnd.nextFloat() < 0.55f ? u(rnd, -24f, 0f) : 0f;
+                float backLift = backPitch < -5f ? u(rnd, 0f, 0.048f) : 0f;
+                Foot f1 = new Foot(-st + u(rnd, -0.02f, 0.02f), stride, 0f, u(rnd, -18f, 6f), 0f, u(rnd, -8f, 12f));
+                Foot f2 = new Foot(st + u(rnd, -0.02f, 0.02f), -stride * u(rnd, 0.52f, 1.0f), backLift, u(rnd, -6f, 22f), backPitch, u(rnd, -6f, 14f));
+                lf = mirror ? f2.mirrorX() : f1;
+                rf = mirror ? f1.mirrorX() : f2;
+                px = mSign * u(rnd, -0.02f, 0.045f);
+                pz = u(rnd, 0.916f, 0.950f);
+                pyaw = mSign * u(rnd, -14f, 16f);
+                poseIdx = 2;
+            } else if (fam < 0.68f) {
+                // Continuous crossed / contrapposto
+                Foot f1 = new Foot(u(rnd, 0.015f, 0.102f), u(rnd, 0.105f, 0.215f), 0f, u(rnd, -20f, -2f), 0f, u(rnd, -22f, -5f));
+                Foot f2 = new Foot(u(rnd, 0.105f, 0.185f), u(rnd, -0.135f, -0.035f), 0f, u(rnd, 4f, 22f), 0f, u(rnd, -4f, 10f));
+                lf = mirror ? f2.mirrorX() : f1;
+                rf = mirror ? f1.mirrorX() : f2;
+                px = mSign * u(rnd, -0.01f, 0.045f);
+                pz = u(rnd, 0.916f, 0.946f);
+                pyaw = mSign * u(rnd, -16f, 12f);
+                poseIdx = 3;
+            } else if (fam < 0.84f) {
+                // Continuous heel-up / tiptoe
+                float st = u(rnd, 0.118f, 0.205f);
+                Foot f1 = new Foot(-st, u(rnd, 0.015f, 0.125f), 0f, u(rnd, -18f, 4f), 0f, u(rnd, -6f, 8f));
+                Foot f2 = new Foot(st + u(rnd, -0.02f, 0.04f), u(rnd, -0.165f, -0.035f), u(rnd, 0f, 0.032f), u(rnd, 2f, 22f), u(rnd, -29f, -11f), u(rnd, 4f, 18f));
+                lf = mirror ? f2.mirrorX() : f1;
+                rf = mirror ? f1.mirrorX() : f2;
+                px = mSign * u(rnd, -0.045f, 0.01f);
+                pz = u(rnd, 0.928f, 0.958f);
+                pyaw = mSign * u(rnd, -14f, 10f);
+                poseIdx = 4;
+            } else {
+                // Continuous bent / lifted leg
+                float st = u(rnd, 0.108f, 0.175f);
+                Foot f1 = new Foot(-st, u(rnd, 0.025f, 0.125f), 0f, u(rnd, -16f, 4f), 0f, u(rnd, -6f, 8f));
+                Foot f2 = new Foot(st + u(rnd, -0.045f, 0.045f), u(rnd, -0.275f, -0.135f), u(rnd, 0.065f, 0.205f), u(rnd, -6f, 20f), u(rnd, -28f, -9f), u(rnd, 2f, 18f));
+                lf = mirror ? f2.mirrorX() : f1;
+                rf = mirror ? f1.mirrorX() : f2;
+                px = mSign * u(rnd, -0.052f, -0.012f);
+                pz = u(rnd, 0.940f, 0.964f);
+                pyaw = mSign * u(rnd, -14f, 10f);
+                poseIdx = 5;
+            }
+
+            Pose p = new Pose(POSE_NAMES[poseIdx], lf, rf, px, py, pz, pyaw);
+            if (!checkClearance(p, scale, shoeIdx)) continue;
+            float yaw = u(rnd, -40f, 40f);
+            float pitch = u(rnd, -7f, 7f);
+            float[] mask = renderPose(p, scale, shoeIdx, yaw, pitch, rounder);
+            if (mask != null) {
+                Spec sp = new Spec(poseIdx, buildIdx, shoeIdx, Math.round(yaw), Math.round(pitch), 0, rounder);
+                return new Result(sp, mask);
+            }
         }
         Spec fb = new Spec(0, 1, 0, 0, 0, 0, rounder);
         float[] m = getMask(fb);
@@ -160,7 +232,7 @@ final class LegRig {
 
     private static float[] solveKnee(float[] hip, float[] ankle, float kneeYaw) {
         float[] diff = sub(ankle, hip); float len = norm(diff);
-        if (!(Math.abs(FEMUR - SHIN) < len && len < FEMUR + SHIN)) return null;
+        if (!(Math.abs(FEMUR - SHIN) < len && len < FEMUR + SHIN - 0.004f)) return null;
         float[] down = mul(diff, 1f / len);
         float[] pole = apply(rotZ(kneeYaw), new float[]{0, 1, 0});
         float[] bend = unit(sub(pole, mul(down, dot(pole, down))));
@@ -173,6 +245,28 @@ final class LegRig {
         float hipLat = (float) Math.toDegrees(Math.asin(clip(thigh[0], -1, 1)));
         if (!(flex >= 0 && flex <= 115 && hipFwd >= -28 && hipFwd <= 75 && Math.abs(hipLat) <= 37)) return null;
         return knee;
+    }
+
+    private static boolean checkClearance(Pose p, float scale, int shoeIdx) {
+        float raise = shoeIdx == 0 ? -.009f : shoeIdx == 2 ? .027f : 0f;
+        float[] pel = {p.pelvisX, p.pelvisY, p.pelvisZ + raise};
+        float[][] R = rotZ(p.pelvisYaw);
+        float hipOff = .078f + .025f * scale;
+        float[] hL = add(pel, apply(R, new float[]{-hipOff, 0, 0}));
+        float[] hR = add(pel, apply(R, new float[]{hipOff, 0, 0}));
+        FootBuild fbL = footwear(p.left, shoeIdx), fbR = footwear(p.right, shoeIdx);
+        if (fbL == null || fbR == null) return false;
+        float[] kL = solveKnee(hL, fbL.ankle, p.left.kneeYaw), kR = solveKnee(hR, fbR.ankle, p.right.kneeYaw);
+        if (kL == null || kR == null) return false;
+        float minD = 1e9f;
+        for (int i = 0; i < 8; i++) {
+            float[] a = add(kL, mul(sub(fbL.ankle, kL), i / 7f));
+            for (int j = 0; j < 8; j++) {
+                float[] b = add(kR, mul(sub(fbR.ankle, kR), j / 7f));
+                float d = norm(sub(a, b)); if (d < minD) minD = d;
+            }
+        }
+        return minD >= .064f * scale;
     }
 
     private static final class Mesh {
@@ -228,7 +322,24 @@ final class LegRig {
         return r;
     }
 
-    private static Mesh limb(float[] hip, float[] knee, float[] ankle, float[] instep, float scale, float yaw, float[] pel, float side, boolean rounder) {
+    /** Anatomically asymmetric cross-section (distinct outer/inner lateral & front/back depth). */
+    private static float[][] ringAsym(float[] c, float[] right, float[] front,
+                                      float wOut, float wIn, float dFront, float dBack, float side) {
+        float[][] r = new float[N_RING][3];
+        for (int i = 0; i < N_RING; i++) {
+            float ca = COS_A[i], sa = SIN_A[i];
+            float w = (side == 0f || ca * side >= 0f) ? wOut : wIn;
+            float d = sa >= 0f ? dFront : dBack;
+            float cw = ca * w, sd = sa * d;
+            r[i][0] = c[0] + right[0] * cw + front[0] * sd;
+            r[i][1] = c[1] + right[1] * cw + front[1] * sd;
+            r[i][2] = c[2] + right[2] * cw + front[2] * sd;
+        }
+        return r;
+    }
+
+    private static Mesh limb(float[] hip, float[] knee, float[] ankle, float[] instep,
+                             float scale, float yaw, float[] pel, float side, boolean rounder) {
         float L1 = norm(sub(knee, hip)), L2 = norm(sub(ankle, knee)), L3 = norm(sub(instep, ankle));
         if (!rounder) {
             float total = L1 + L2 + L3;
@@ -266,21 +377,34 @@ final class LegRig {
             }
             return ringMesh(rings);
         }
-        // Rounder v2: start smoothly inside pelvis (hipTop) so hip-to-thigh junction has no notch or flat cap
+
+        // Rounder v2: anatomically realistic leg with seamless pelvis blend, anterior quad curve,
+        // posterior glute & gastrocnemius calf curve, and slender Achilles/ankle taper.
         float[][] R = rotZ(yaw);
-        float[] hipTop = add(pel, apply(R, new float[]{side * (0.048f + 0.016f * scale), 0f, 0.088f}));
+        float[] hipTop = add(pel, apply(R, new float[]{side * (0.046f + 0.016f * scale), -0.004f, 0.100f}));
         float L0 = norm(sub(hip, hipTop));
         float total = L0 + L1 + L2 + L3;
+        // (s, wOut, wIn, dFront, dBack)
         float[][] keys = {
-            {0f, .082f, .088f}, {.55f * L0, .098f, .102f}, {L0, .103f, .107f},
-            {L0 + .16f * L1, .101f, .106f}, {L0 + .38f * L1, .091f, .097f}, {L0 + .64f * L1, .076f, .083f},
-            {L0 + .86f * L1, .063f, .069f}, {L0 + L1, .056f, .062f}, {L0 + L1 + .12f * L2, .057f, .064f},
-            {L0 + L1 + .28f * L2, .060f, .069f}, {L0 + L1 + .48f * L2, .053f, .062f}, {L0 + L1 + .72f * L2, .040f, .047f},
-            {L0 + L1 + .89f * L2, .033f, .037f}, {L0 + L1 + L2, .031f, .035f}, {total, .028f, .028f}
+            {0f,                 .074f, .068f, .080f, .092f},
+            {.45f * L0,          .098f, .085f, .095f, .111f},
+            {.85f * L0,          .108f, .095f, .104f, .117f},
+            {L0 + .08f * L1,     .108f, .097f, .106f, .112f},
+            {L0 + .28f * L1,     .100f, .090f, .102f, .099f},
+            {L0 + .55f * L1,     .083f, .076f, .088f, .082f},
+            {L0 + .80f * L1,     .066f, .063f, .071f, .064f},
+            {L0 + .96f * L1,     .057f, .057f, .062f, .055f},
+            {L0 + L1 + .10f * L2,.057f, .056f, .057f, .062f},
+            {L0 + L1 + .26f * L2,.063f, .058f, .056f, .077f},
+            {L0 + L1 + .44f * L2,.057f, .052f, .051f, .068f},
+            {L0 + L1 + .66f * L2,.042f, .039f, .041f, .047f},
+            {L0 + L1 + .86f * L2,.033f, .032f, .035f, .037f},
+            {L0 + L1 + L2,       .032f, .031f, .036f, .035f},
+            {total,              .028f, .028f, .028f, .028f}
         };
-        int NS = 30; float ds = total / (NS - 1), win = 0.095f;
+        int NS = 36; float ds = total / (NS - 1), win = 0.105f;
         float[] tw = new float[9]; float wsum = 0;
-        for (int k = -4; k <= 4; k++) { tw[k + 4] = (float) Math.exp(-(k * k) / 5.0); wsum += tw[k + 4]; }
+        for (int k = -4; k <= 4; k++) { tw[k + 4] = (float) Math.exp(-(k * k) / 5.5); wsum += tw[k + 4]; }
         float[][] centers = new float[NS][3];
         for (int i = 0; i < NS; i++) {
             float s0 = i * ds; float cx = 0, cy = 0, cz = 0;
@@ -303,7 +427,8 @@ final class LegRig {
             float[] down = unit(sub(centers[Math.min(i + 1, NS - 1)], centers[Math.max(0, i - 1)]));
             float[] right = unit(sub(across, mul(down, dot(across, down))));
             float[] front = cross(right, down);
-            rings[i] = ring(centers[i], right, front, wd[0] * scale, wd[1] * scale);
+            rings[i] = ringAsym(centers[i], right, front,
+                    wd[0] * scale, wd[1] * scale, wd[2] * scale, wd[3] * scale, side);
         }
         return ringMesh(rings);
     }
@@ -365,28 +490,11 @@ final class LegRig {
     private static Pose samplePose(int seed, int poseIdx, int buildIdx, int shoeIdx) {
         Random rnd = new Random(seed * 0x9E3779B97F4A7C15L);
         Pose pr = PRESETS[poseIdx];
+        float scale = BUILD_SCALE[buildIdx];
         for (int n = 0; n < 30; n++) {
             Foot lf = varyFoot(pr.left, rnd), rf = varyFoot(pr.right, rnd);
             Pose p = new Pose(pr.name, lf, rf, pr.pelvisX + u(rnd, -.012f, .012f), pr.pelvisY, pr.pelvisZ + u(rnd, -.014f, .004f), pr.pelvisYaw + u(rnd, -4, 4));
-            float scale = BUILD_SCALE[buildIdx];
-            float raise = shoeIdx == 0 ? -.009f : shoeIdx == 2 ? .027f : 0f;
-            float[] pel = {p.pelvisX, p.pelvisY, p.pelvisZ + raise};
-            float[][] R = rotZ(p.pelvisYaw);
-            float[] hL = add(pel, apply(R, new float[]{-(.080f + .026f * scale), 0, 0}));
-            float[] hR = add(pel, apply(R, new float[]{(.080f + .026f * scale), 0, 0}));
-            FootBuild fbL = footwear(lf, shoeIdx), fbR = footwear(rf, shoeIdx);
-            if (fbL == null || fbR == null) continue;
-            float[] kL = solveKnee(hL, fbL.ankle, lf.kneeYaw), kR = solveKnee(hR, fbR.ankle, rf.kneeYaw);
-            if (kL == null || kR == null) continue;
-            float minD = 1e9f;
-            for (int i = 0; i < 8; i++) {
-                float[] a = add(kL, mul(sub(fbL.ankle, kL), i / 7f));
-                for (int j = 0; j < 8; j++) {
-                    float[] b = add(kR, mul(sub(fbR.ankle, kR), j / 7f));
-                    float d = norm(sub(a, b)); if (d < minD) minD = d;
-                }
-            }
-            if (minD >= .066f * scale) return p;
+            if (checkClearance(p, scale, shoeIdx)) return p;
         }
         return pr;
     }
@@ -398,28 +506,50 @@ final class LegRig {
                 f.yaw + u(r, -5, 5), f.pitch != 0 ? f.pitch + u(r, -3, 3) : 0, f.kneeYaw + u(r, -5, 5));
     }
 
-    private static ArrayList<Mesh> makeRig(Pose p, int buildIdx, int shoeIdx, boolean rounder) {
-        float scale = BUILD_SCALE[buildIdx];
+    private static ArrayList<Mesh> makeRig(Pose p, float scale, int shoeIdx, boolean rounder) {
         float raise = shoeIdx == 0 ? -.009f : shoeIdx == 2 ? .027f : 0f;
         float[] pel = {p.pelvisX, p.pelvisY, p.pelvisZ + raise};
         float[][] R = rotZ(p.pelvisYaw);
         float[] rx = {R[0][0], R[1][0], R[2][0]}, ry = {R[0][1], R[1][1], R[2][1]};
-        float[][] pkeys = rounder
-            ? new float[][]{{-.086f,.042f,.048f},{-.070f,.096f,.076f},{-.042f,.154f,.100f},{-.006f,.196f,.114f},{.042f,.212f,.119f},{.102f,.206f,.115f},{.170f,.180f,.100f},{.285f,.161f,.089f},{.410f,.156f,.088f}}
-            : new float[][]{{-.090f,.030f,.040f},{-.080f,.078f,.066f},{-.062f,.124f,.090f},{-.030f,.160f,.103f},{.010f,.194f,.112f},{.092f,.203f,.115f},{.157f,.176f,.097f},{.30f,.160f,.088f},{.41f,.156f,.088f}};
-        int np = rounder ? 20 : 16; float[][][] pr = new float[np][][];
-        float z0 = pkeys[0][0], z1 = pkeys[pkeys.length - 1][0];
-        for (int i = 0; i < np; i++) {
-            float z = z0 + (z1 - z0) * i / (np - 1);
-            float[] wd = curve(pkeys, z);
-            pr[i] = ring(new float[]{pel[0], pel[1], pel[2] + z}, rx, ry, Math.max(wd[0], .004f) * scale, Math.max(wd[1], .004f) * scale);
-        }
         ArrayList<Mesh> meshes = new ArrayList<>();
-        meshes.add(ringMesh(pr));
+        if (rounder) {
+            // Anatomical waist -> hip -> glute pelvis: (z, width, dFront, dBack)
+            float[][] pkeys = {
+                {-.084f, .042f, .044f, .052f},
+                {-.066f, .098f, .074f, .088f},
+                {-.036f, .158f, .096f, .118f},
+                { .004f, .196f, .108f, .132f},
+                { .055f, .206f, .110f, .130f},
+                { .115f, .194f, .104f, .116f},
+                { .185f, .172f, .094f, .102f},
+                { .285f, .156f, .086f, .092f},
+                { .410f, .154f, .086f, .090f}
+            };
+            int np = 24; float[][][] pr = new float[np][][];
+            float z0 = pkeys[0][0], z1 = pkeys[pkeys.length - 1][0];
+            for (int i = 0; i < np; i++) {
+                float z = z0 + (z1 - z0) * i / (np - 1);
+                float[] wd = curve(pkeys, z);
+                float w = Math.max(wd[0], .004f) * scale;
+                pr[i] = ringAsym(new float[]{pel[0], pel[1], pel[2] + z}, rx, ry,
+                        w, w, Math.max(wd[1], .004f) * scale, Math.max(wd[2], .004f) * scale, 0f);
+            }
+            meshes.add(ringMesh(pr));
+        } else {
+            float[][] pkeys = {{-.090f,.030f,.040f},{-.080f,.078f,.066f},{-.062f,.124f,.090f},{-.030f,.160f,.103f},{.010f,.194f,.112f},{.092f,.203f,.115f},{.157f,.176f,.097f},{.30f,.160f,.088f},{.41f,.156f,.088f}};
+            int np = 16; float[][][] pr = new float[np][][];
+            for (int i = 0; i < np; i++) {
+                float z = -.090f + (.41f + .090f) * i / (np - 1);
+                float[] wd = curve(pkeys, z);
+                pr[i] = ring(new float[]{pel[0], pel[1], pel[2] + z}, rx, ry, Math.max(wd[0], .004f) * scale, Math.max(wd[1], .004f) * scale);
+            }
+            meshes.add(ringMesh(pr));
+        }
         Foot[] feet = {p.left, p.right};
+        float hipOff = rounder ? (.078f + .025f * scale) : (.080f + .026f * scale);
         for (int s = 0; s < 2; s++) {
             float side = s == 0 ? -1f : 1f;
-            float[] hip = add(pel, apply(R, new float[]{side * (.080f + .026f * scale), 0, 0}));
+            float[] hip = add(pel, apply(R, new float[]{side * hipOff, 0, 0}));
             FootBuild fb = footwear(feet[s], shoeIdx);
             if (fb == null) return null;
             float[] knee = solveKnee(hip, fb.ankle, feet[s].kneeYaw);
@@ -522,10 +652,14 @@ final class LegRig {
 
     static float[] render(Spec spec) {
         Pose p = spec.jitter != 0 ? samplePose(spec.jitter, spec.poseIdx, spec.buildIdx, spec.shoeIdx) : PRESETS[spec.poseIdx];
-        ArrayList<Mesh> meshes = makeRig(p, spec.buildIdx, spec.shoeIdx, spec.rounder);
+        return renderPose(p, BUILD_SCALE[spec.buildIdx], spec.shoeIdx, spec.yaw, spec.pitch, spec.rounder);
+    }
+
+    private static float[] renderPose(Pose p, float scale, int shoeIdx, float yaw, float pitch, boolean rounder) {
+        ArrayList<Mesh> meshes = makeRig(p, scale, shoeIdx, rounder);
         if (meshes == null) return null;
         int W = 192, H = 288;
-        byte[] cov = rasterize(meshes, camera(spec.yaw, spec.pitch), W, H);
+        byte[] cov = rasterize(meshes, camera(yaw, pitch), W, H);
         boolean topHit = false, botHit = false, sideHit = false;
         for (int x = 0; x < W; x++) { if (cov[x] != 0) topHit = true; if (cov[(H - 1) * W + x] != 0) botHit = true; }
         for (int y = 0; y < H && !sideHit; y++) sideHit = cov[y * W] != 0 || cov[y * W + W - 1] != 0;
@@ -535,8 +669,7 @@ final class LegRig {
         for (int i = 0; i < c.length; i++) c[i] = cov[i] != 0 ? 1f : 0f;
 
         float[] clean;
-        if (spec.rounder) {
-            // Rounder v2: smooth 3D hip-thigh blend + moderate closing (keeps leg gap) + contour rounding
+        if (rounder) {
             float[] dil = gaussianBlur(c, W, H, 2.5f);
             float[] b1 = new float[W * H];
             for (int i = 0; i < b1.length; i++) b1[i] = dil[i] > 0.18f ? 1f : 0f;
@@ -551,11 +684,9 @@ final class LegRig {
                 clean[i] = t * t * (3f - 2f * t);
             }
         } else {
-            // Training rig v1: direct hard silhouette (matches Python leg_rig.py)
             clean = c;
         }
 
-        // Box downsample 192x288 -> 96x144 then 2px Gaussian feather
         float[] small = new float[MASK_W * MASK_H];
         float area = 0;
         for (int y = 0; y < MASK_H; y++) {
