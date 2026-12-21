@@ -859,7 +859,7 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.4.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.4.1 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }

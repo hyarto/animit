@@ -228,33 +228,75 @@ final class LegRig {
         return r;
     }
 
-    private static Mesh limb(float[] hip, float[] knee, float[] ankle, float[] instep, float scale, float yaw) {
+    private static Mesh limb(float[] hip, float[] knee, float[] ankle, float[] instep, float scale, float yaw, float[] pel, float side, boolean rounder) {
         float L1 = norm(sub(knee, hip)), L2 = norm(sub(ankle, knee)), L3 = norm(sub(instep, ankle));
-        float total = L1 + L2 + L3;
+        if (!rounder) {
+            float total = L1 + L2 + L3;
+            float[][] keys = {
+                {0, .104f, .108f}, {.12f * L1, .103f, .108f}, {.35f * L1, .092f, .098f}, {.62f * L1, .076f, .084f},
+                {.85f * L1, .063f, .069f}, {L1, .056f, .062f}, {L1 + .10f * L2, .057f, .064f}, {L1 + .26f * L2, .060f, .069f},
+                {L1 + .46f * L2, .053f, .063f}, {L1 + .70f * L2, .040f, .047f}, {L1 + .88f * L2, .033f, .037f},
+                {L1 + L2, .031f, .035f}, {total, .028f, .028f}
+            };
+            int NS = 24; float ds = total / (NS - 1), win = 0.075f;
+            float[] tw = new float[7]; float wsum = 0;
+            for (int k = -3; k <= 3; k++) { tw[k + 3] = (float) Math.exp(-(k * k) / 4.5); wsum += tw[k + 3]; }
+            float[][] centers = new float[NS][3];
+            for (int i = 0; i < NS; i++) {
+                float s0 = i * ds; float cx = 0, cy = 0, cz = 0;
+                for (int k = -3; k <= 3; k++) {
+                    float s = clip(s0 + (k * win) / 3f, 0, total);
+                    float[] pt = s <= L1 ? add(hip, mul(sub(knee, hip), s / L1))
+                            : s <= L1 + L2 ? add(knee, mul(sub(ankle, knee), (s - L1) / L2))
+                            : add(ankle, mul(sub(instep, ankle), (s - L1 - L2) / L3));
+                    float w = tw[k + 3] / wsum;
+                    cx += pt[0] * w; cy += pt[1] * w; cz += pt[2] * w;
+                }
+                centers[i][0] = cx; centers[i][1] = cy; centers[i][2] = cz;
+            }
+            centers[0] = hip; centers[NS - 1] = instep;
+            float[] across = apply(rotZ(yaw), new float[]{1, 0, 0});
+            float[][][] rings = new float[NS][][];
+            for (int i = 0; i < NS; i++) {
+                float[] wd = curve(keys, i * ds);
+                float[] down = unit(sub(centers[Math.min(i + 1, NS - 1)], centers[Math.max(0, i - 1)]));
+                float[] right = unit(sub(across, mul(down, dot(across, down))));
+                float[] front = cross(right, down);
+                rings[i] = ring(centers[i], right, front, wd[0] * scale, wd[1] * scale);
+            }
+            return ringMesh(rings);
+        }
+        // Rounder v2: start smoothly inside pelvis (hipTop) so hip-to-thigh junction has no notch or flat cap
+        float[][] R = rotZ(yaw);
+        float[] hipTop = add(pel, apply(R, new float[]{side * (0.048f + 0.016f * scale), 0f, 0.088f}));
+        float L0 = norm(sub(hip, hipTop));
+        float total = L0 + L1 + L2 + L3;
         float[][] keys = {
-            {0, .104f, .108f}, {.12f * L1, .103f, .108f}, {.35f * L1, .092f, .098f}, {.62f * L1, .076f, .084f},
-            {.85f * L1, .063f, .069f}, {L1, .056f, .062f}, {L1 + .10f * L2, .057f, .064f}, {L1 + .26f * L2, .060f, .069f},
-            {L1 + .46f * L2, .053f, .063f}, {L1 + .70f * L2, .040f, .047f}, {L1 + .88f * L2, .033f, .037f},
-            {L1 + L2, .031f, .035f}, {total, .028f, .028f}
+            {0f, .082f, .088f}, {.55f * L0, .098f, .102f}, {L0, .103f, .107f},
+            {L0 + .16f * L1, .101f, .106f}, {L0 + .38f * L1, .091f, .097f}, {L0 + .64f * L1, .076f, .083f},
+            {L0 + .86f * L1, .063f, .069f}, {L0 + L1, .056f, .062f}, {L0 + L1 + .12f * L2, .057f, .064f},
+            {L0 + L1 + .28f * L2, .060f, .069f}, {L0 + L1 + .48f * L2, .053f, .062f}, {L0 + L1 + .72f * L2, .040f, .047f},
+            {L0 + L1 + .89f * L2, .033f, .037f}, {L0 + L1 + L2, .031f, .035f}, {total, .028f, .028f}
         };
-        int NS = 24; float ds = total / (NS - 1), win = 0.075f;
-        float[] tw = new float[7]; float wsum = 0;
-        for (int k = -3; k <= 3; k++) { tw[k + 3] = (float) Math.exp(-(k * k) / 4.5); wsum += tw[k + 3]; }
+        int NS = 30; float ds = total / (NS - 1), win = 0.095f;
+        float[] tw = new float[9]; float wsum = 0;
+        for (int k = -4; k <= 4; k++) { tw[k + 4] = (float) Math.exp(-(k * k) / 5.0); wsum += tw[k + 4]; }
         float[][] centers = new float[NS][3];
         for (int i = 0; i < NS; i++) {
             float s0 = i * ds; float cx = 0, cy = 0, cz = 0;
-            for (int k = -3; k <= 3; k++) {
-                float s = clip(s0 + (k * win) / 3f, 0, total);
-                float[] pt = s <= L1 ? add(hip, mul(sub(knee, hip), s / L1))
-                        : s <= L1 + L2 ? add(knee, mul(sub(ankle, knee), (s - L1) / L2))
-                        : add(ankle, mul(sub(instep, ankle), (s - L1 - L2) / L3));
-                float w = tw[k + 3] / wsum;
+            for (int k = -4; k <= 4; k++) {
+                float s = clip(s0 + (k * win) / 4f, 0, total);
+                float[] pt = s <= L0 ? add(hipTop, mul(sub(hip, hipTop), s / L0))
+                        : s <= L0 + L1 ? add(hip, mul(sub(knee, hip), (s - L0) / L1))
+                        : s <= L0 + L1 + L2 ? add(knee, mul(sub(ankle, knee), (s - L0 - L1) / L2))
+                        : add(ankle, mul(sub(instep, ankle), (s - L0 - L1 - L2) / L3));
+                float w = tw[k + 4] / wsum;
                 cx += pt[0] * w; cy += pt[1] * w; cz += pt[2] * w;
             }
             centers[i][0] = cx; centers[i][1] = cy; centers[i][2] = cz;
         }
-        centers[0] = hip; centers[NS - 1] = instep;
-        float[] across = apply(rotZ(yaw), new float[]{1, 0, 0});
+        centers[0] = hipTop; centers[NS - 1] = instep;
+        float[] across = apply(R, new float[]{1, 0, 0});
         float[][][] rings = new float[NS][][];
         for (int i = 0; i < NS; i++) {
             float[] wd = curve(keys, i * ds);
@@ -356,16 +398,19 @@ final class LegRig {
                 f.yaw + u(r, -5, 5), f.pitch != 0 ? f.pitch + u(r, -3, 3) : 0, f.kneeYaw + u(r, -5, 5));
     }
 
-    private static ArrayList<Mesh> makeRig(Pose p, int buildIdx, int shoeIdx) {
+    private static ArrayList<Mesh> makeRig(Pose p, int buildIdx, int shoeIdx, boolean rounder) {
         float scale = BUILD_SCALE[buildIdx];
         float raise = shoeIdx == 0 ? -.009f : shoeIdx == 2 ? .027f : 0f;
         float[] pel = {p.pelvisX, p.pelvisY, p.pelvisZ + raise};
         float[][] R = rotZ(p.pelvisYaw);
         float[] rx = {R[0][0], R[1][0], R[2][0]}, ry = {R[0][1], R[1][1], R[2][1]};
-        float[][] pkeys = {{-.090f,.030f,.040f},{-.080f,.078f,.066f},{-.062f,.124f,.090f},{-.030f,.160f,.103f},{.010f,.194f,.112f},{.092f,.203f,.115f},{.157f,.176f,.097f},{.30f,.160f,.088f},{.41f,.156f,.088f}};
-        int np = 16; float[][][] pr = new float[np][][];
+        float[][] pkeys = rounder
+            ? new float[][]{{-.086f,.042f,.048f},{-.070f,.096f,.076f},{-.042f,.154f,.100f},{-.006f,.196f,.114f},{.042f,.212f,.119f},{.102f,.206f,.115f},{.170f,.180f,.100f},{.285f,.161f,.089f},{.410f,.156f,.088f}}
+            : new float[][]{{-.090f,.030f,.040f},{-.080f,.078f,.066f},{-.062f,.124f,.090f},{-.030f,.160f,.103f},{.010f,.194f,.112f},{.092f,.203f,.115f},{.157f,.176f,.097f},{.30f,.160f,.088f},{.41f,.156f,.088f}};
+        int np = rounder ? 20 : 16; float[][][] pr = new float[np][][];
+        float z0 = pkeys[0][0], z1 = pkeys[pkeys.length - 1][0];
         for (int i = 0; i < np; i++) {
-            float z = -.090f + (.41f + .090f) * i / (np - 1);
+            float z = z0 + (z1 - z0) * i / (np - 1);
             float[] wd = curve(pkeys, z);
             pr[i] = ring(new float[]{pel[0], pel[1], pel[2] + z}, rx, ry, Math.max(wd[0], .004f) * scale, Math.max(wd[1], .004f) * scale);
         }
@@ -379,7 +424,7 @@ final class LegRig {
             if (fb == null) return null;
             float[] knee = solveKnee(hip, fb.ankle, feet[s].kneeYaw);
             if (knee == null) return null;
-            meshes.add(limb(hip, knee, fb.ankle, fb.instep, scale, p.pelvisYaw));
+            meshes.add(limb(hip, knee, fb.ankle, fb.instep, scale, p.pelvisYaw, pel, side, rounder));
             meshes.addAll(fb.meshes);
         }
         return meshes;
@@ -477,7 +522,7 @@ final class LegRig {
 
     static float[] render(Spec spec) {
         Pose p = spec.jitter != 0 ? samplePose(spec.jitter, spec.poseIdx, spec.buildIdx, spec.shoeIdx) : PRESETS[spec.poseIdx];
-        ArrayList<Mesh> meshes = makeRig(p, spec.buildIdx, spec.shoeIdx);
+        ArrayList<Mesh> meshes = makeRig(p, spec.buildIdx, spec.shoeIdx, spec.rounder);
         if (meshes == null) return null;
         int W = 192, H = 288;
         byte[] cov = rasterize(meshes, camera(spec.yaw, spec.pitch), W, H);
@@ -491,18 +536,18 @@ final class LegRig {
 
         float[] clean;
         if (spec.rounder) {
-            // LiteRT v2 rounder leg rig: closing + hole fill + curvature rounding
-            float[] dil = gaussianBlur(c, W, H, 2.75f);
+            // Rounder v2: smooth 3D hip-thigh blend + moderate closing (keeps leg gap) + contour rounding
+            float[] dil = gaussianBlur(c, W, H, 2.5f);
             float[] b1 = new float[W * H];
             for (int i = 0; i < b1.length; i++) b1[i] = dil[i] > 0.18f ? 1f : 0f;
-            float[] ero = gaussianBlur(b1, W, H, 2.75f);
+            float[] ero = gaussianBlur(b1, W, H, 2.5f);
             float[] closed = new float[W * H];
             for (int i = 0; i < closed.length; i++) closed[i] = (ero[i] > 0.82f && dil[i] > 0.10f) ? 1f : c[i];
             fillHoles(closed, W, H, 1000);
-            float[] sm = gaussianBlur(closed, W, H, 1.7f);
+            float[] sm = gaussianBlur(closed, W, H, 2.3f);
             clean = new float[W * H];
             for (int i = 0; i < clean.length; i++) {
-                float t = clip((sm[i] - 0.27f) / 0.40f, 0f, 1f);
+                float t = clip((sm[i] - 0.30f) / 0.40f, 0f, 1f);
                 clean[i] = t * t * (3f - 2f * t);
             }
         } else {
