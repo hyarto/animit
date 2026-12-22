@@ -429,9 +429,46 @@ std::string runSr(Engine* e, const int* inArgb, const float* latNHWC, int* outAr
     e->perfBurst(true);
     double t = e->execOnce(e->sr);
     const float* o = e->sr.out[0].host.data();
-    auto q = [](float v) { int x = (int)((v + 1.f) * 127.5f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
-    for (size_t i = 0; i < pl2; i++)
-      outArgb[i] = (int)(0xFF000000u | (q(o[i]) << 16) | (q(o[pl2 + i]) << 8) | q(o[2 * pl2 + i]));
+    // Surgical 3x3 Firefly (Max-2) Despeckle: removes isolated 1px GAN sparkle dots in dark hair
+    // without touching continuous 1px hair strands, eyelashes, skin pores, or iris catchlights.
+    const int H2 = sh.imgH * 2, W2 = sh.imgW * 2;
+    static thread_local std::vector<float> yBuf;
+    yBuf.resize(pl2);
+    for (size_t i = 0; i < pl2; i++) {
+      float r = std::max(0.f, std::min(1.f, (o[i] + 1.f) * 0.5f));
+      float g = std::max(0.f, std::min(1.f, (o[pl2 + i] + 1.f) * 0.5f));
+      float b = std::max(0.f, std::min(1.f, (o[2 * pl2 + i] + 1.f) * 0.5f));
+      yBuf[i] = 0.299f * r + 0.587f * g + 0.114f * b;
+    }
+    auto q01 = [](float v) { int x = (int)(v * 255.f + 0.5f); return x < 0 ? 0 : (x > 255 ? 255 : x); };
+    for (int y = 0; y < H2; y++) {
+      int ym = y > 0 ? y - 1 : 0, yp = y + 1 < H2 ? y + 1 : H2 - 1;
+      for (int x = 0; x < W2; x++) {
+        int xm = x > 0 ? x - 1 : 0, xp = x + 1 < W2 ? x + 1 : W2 - 1;
+        size_t i = (size_t)y * W2 + x;
+        float yc = yBuf[i];
+        float nb[8] = {
+          yBuf[(size_t)ym * W2 + xm], yBuf[(size_t)ym * W2 + x], yBuf[(size_t)ym * W2 + xp],
+          yBuf[(size_t)y  * W2 + xm],                            yBuf[(size_t)y  * W2 + xp],
+          yBuf[(size_t)yp * W2 + xm], yBuf[(size_t)yp * W2 + x], yBuf[(size_t)yp * W2 + xp]
+        };
+        // Find top-2 brightest neighbors (m1 >= m2) and approximate median via mean of remaining
+        float m1 = -1.f, m2 = -1.f, sum = 0.f;
+        for (int k = 0; k < 8; k++) {
+          float v = nb[k]; sum += v;
+          if (v > m1) { m2 = m1; m1 = v; }
+          else if (v > m2) { m2 = v; }
+        }
+        float avg = sum * 0.125f;
+        float thresh = avg < 0.45f ? 0.025f : 0.080f;
+        float scale = 1.f;
+        if (yc > m2 + thresh && yc > 1e-4f) scale = (m2 + thresh * 0.25f) / yc;
+        float r = std::max(0.f, std::min(1.f, (o[i] + 1.f) * 0.5f)) * scale;
+        float g = std::max(0.f, std::min(1.f, (o[pl2 + i] + 1.f) * 0.5f)) * scale;
+        float b = std::max(0.f, std::min(1.f, (o[2 * pl2 + i] + 1.f) * 0.5f)) * scale;
+        outArgb[i] = (int)(0xFF000000u | (q01(r) << 16) | (q01(g) << 8) | q01(b));
+      }
+    }
     if (ms) *ms = t;
     return "";
   } catch (const std::exception& ex) { return ex.what(); }
