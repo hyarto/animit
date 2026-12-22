@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private ListView list; private FeedAdapter adapter;
     private TextView status, feedChip, modelChip, vaeChip, styleChip, poseChip, tasteChip, layoutBtn, titleView, subView; private PulseDot statusDot;
-    private int legitPoseMode, portraitPoseMode; private boolean legitRounder, legitCoherent, portraitInDistRepose;
+    private int legitPoseMode, portraitPoseMode, portraitSrMode; private boolean legitRounder, legitCoherent, portraitInDistRepose;
     private LegRig.Spec customPose;
     private PortraitRig.Spec customPortraitPose;
     private TextView viewerRepose;
@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
                 prefs.getInt("lp_yaw", 0), prefs.getInt("lp_pitch", 0), 0, legitRounder);
         portraitPoseMode = prefs.getInt("portrait_pose_mode", 0);
         portraitInDistRepose = prefs.getBoolean("portrait_indist_repose", false);
+        portraitSrMode = prefs.getInt("portrait_sr_mode", 0);
         customPortraitPose = new PortraitRig.Spec(prefs.getInt("pp_hy", 0), prefs.getInt("pp_hp", 0), prefs.getInt("pp_hr", 0),
                 prefs.getInt("pp_ty", 0), prefs.getInt("pp_st", 0), prefs.getInt("pp_arm", 0), prefs.getBoolean("pp_mir", false),
                 prefs.getFloat("pp_hx", 0.50f), prefs.getFloat("pp_hyf", 0.28f), prefs.getFloat("pp_sc", 0.150f));
@@ -417,7 +418,7 @@ public class MainActivity extends Activity {
         fadeOut(setupPanel);
         generating = true;
         genLis = new GenListener();
-        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, portraitPoseMode, customPortraitPose, portraitInDistRepose, genLis, gen);
+        gen = new Generator(this, feed, spec, schema, taste, styleIdx, vaeGan, legitPoseMode, customPose, legitRounder, legitCoherent, portraitPoseMode, customPortraitPose, portraitInDistRepose, portraitSrMode, genLis, gen);
         gen.start(); gen.want(PREFETCH);
         list.setSelection(0);
     }
@@ -707,7 +708,7 @@ public class MainActivity extends Activity {
         boolean canRepose = ("legit".equals(feed.id) || "portrait".equals(feed.id)) && gen != null;
         viewerRepose.setVisibility(canRepose ? View.VISIBLE : View.GONE);
         viewerRepose.setEnabled(true); viewerRepose.setText("\u21bb  Repose");
-        if ("portrait".equals(feed.id) && it.hdBmp == null && gen != null) upscaleViewerItem(it);
+        if ("portrait".equals(feed.id) && portraitSrMode != 2 && it.hdBmp == null && gen != null) upscaleViewerItem(it);
         viewerLayer.animate().cancel(); viewerBox.animate().cancel();
         viewerLayer.setAlpha(0f); viewerLayer.setVisibility(View.VISIBLE);
         viewerBox.setScaleX(0.86f); viewerBox.setScaleY(0.86f); viewerBox.setTranslationY(dp(36)); viewerBox.setAlpha(0f);
@@ -855,6 +856,18 @@ public class MainActivity extends Activity {
             Switch swIdr = new Switch(this); swIdr.setText("In-distribution repose (\u771f\u5b9e\u5206\u5e03\u5185 Repose)"); swIdr.setTextColor(TEXT); swIdr.setTextSize(13.5f); swIdr.setChecked(portraitInDistRepose);
             swIdr.setOnCheckedChangeListener((b, on) -> { portraitInDistRepose = on; prefs.edit().putBoolean("portrait_indist_repose", on).apply(); if (gen != null) gen.setPortraitInDistRepose(on); });
             ppCard.addView(swIdr);
+            TextView srLbl = tv("Fullscreen 2\u00d7 SR (\u5927\u56fe\u8d85\u5206 512\u00d71024)", 12, MUTED); srLbl.setPadding(0, dp(10), 0, dp(4)); ppCard.addView(srLbl);
+            LinearLayout srRow = new LinearLayout(this);
+            String[] srNames = {"Pixel v1", "Latent v2", "Off"};
+            for (int i = 0; i < 3; i++) {
+                final int k = i;
+                TextView b = pill(srNames[i], portraitSrMode == k ? ACCENT : SURFACE2, portraitSrMode == k ? Color.WHITE : TEXT, () -> {
+                    if (portraitSrMode != k) { portraitSrMode = k; prefs.edit().putInt("portrait_sr_mode", k).apply(); renderSettings(); startOrSetup(); }
+                });
+                b.setTextSize(12f); b.setPadding(dp(8), dp(7), dp(8), dp(7));
+                srRow.addView(b, lp(0, -2, 0, 0, i < 2 ? 6 : 0, 0)); ((LinearLayout.LayoutParams) b.getLayoutParams()).weight = 1;
+            }
+            ppCard.addView(srRow);
         }
 
         // --- layout
@@ -888,7 +901,7 @@ public class MainActivity extends Activity {
 
         // --- about
         LinearLayout ab = card("About", null);
-        TextView a = tv("Animit 2.6.1 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
+        TextView a = tv("Animit 2.7.0 \u00b7 multi-feed on-device NPU generator\nFeeds: Anime (192\u00d7288) \u00b7 Portrait (256\u00d7512, pose) \u00b7 Legit (192\u00d7288, pose)\nDiT: Oleander student (QNN HTP V75, fp16)   VAE: per-feed TAEF2 on NPU\nSource \u00b7 github.com/hyarto/animit", 12, MUTED);
         ab.addView(a);
         settingsScroll.post(() -> settingsScroll.scrollTo(0, y));
     }
@@ -904,7 +917,7 @@ public class MainActivity extends Activity {
                 viewerCap.setText(updated.caption + "\n\n" + updated.info);
                 viewerRepose.setEnabled(true);
                 viewerRepose.setText("\u21bb  Repose");
-                if ("portrait".equals(feed.id)) upscaleViewerItem(updated);
+                if ("portrait".equals(feed.id) && portraitSrMode != 2) upscaleViewerItem(updated);
             }
             adapter.notifyDataSetChanged();
         }));

@@ -16,7 +16,7 @@ final class Native {
     /** decode the latent of the last generate() call -> out = ARGB int[imgH*imgW]; ms = {npuMs}; null on success */
     static native String decodeLast(long h, int[] out, double[] ms);
     static native String loadSr(long h, String ctx);
-    static native String runSr(long h, int[] inArgb, int[] outArgb, double[] ms);
+    static native String runSr(long h, int[] inArgb, float[] latNHWC, int[] outArgb, double[] ms);
     static native void setPerf(long h, boolean on);
     static native void destroy(long h);
 }

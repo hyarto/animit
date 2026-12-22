@@ -376,28 +376,55 @@ std::string loadSr(Engine* e, const std::string& ctx) {
     e->srLoaded = false;
     e->loadModel(e->sr, ctx);
     size_t inN = (size_t)(3 * e->sh.imgN()), outN = (size_t)(3 * 4 * e->sh.imgN());
-    if (e->sr.in.size() != 1 || e->sr.in[0].n != inN || e->sr.out.size() != 1 || e->sr.out[0].n != outN)
+    TensorIO* rgbIn = nullptr; TensorIO* latIn = nullptr;
+    for (auto& t : e->sr.in) {
+      if (t.name == "rgb") rgbIn = &t;
+      else if (t.name == "lat") latIn = &t;
+    }
+    if (!rgbIn && !e->sr.in.empty()) rgbIn = &e->sr.in[0];
+    if (!rgbIn || rgbIn->n != inN || e->sr.out.size() != 1 || e->sr.out[0].n != outN)
       fail("unexpected SR graph I/O sizes (in=%zu/%zu, out=%zu/%zu)",
-           e->sr.in.empty() ? 0 : e->sr.in[0].n, inN, e->sr.out.empty() ? 0 : e->sr.out[0].n, outN);
-    std::fill(e->sr.in[0].host.begin(), e->sr.in[0].host.end(), 0.f);
+           rgbIn ? rgbIn->n : 0, inN, e->sr.out.empty() ? 0 : e->sr.out[0].n, outN);
+    if (latIn && latIn->n != (size_t)e->sh.latN())
+      fail("unexpected SR lat input size (%zu/%d)", latIn->n, e->sh.latN());
+    for (auto& t : e->sr.in) std::fill(t.host.begin(), t.host.end(), 0.f);
     e->perfBurst(true); e->execOnce(e->sr);
     e->srLoaded = true;
     return "";
   } catch (const std::exception& ex) { return ex.what(); }
 }
 
-std::string runSr(Engine* e, const int* inArgb, int* outArgb, double* ms) {
+std::string runSr(Engine* e, const int* inArgb, const float* latNHWC, int* outArgb, double* ms) {
   try {
     if (!e->srLoaded) fail("SR not loaded");
-    const size_t pl = (size_t)e->sh.imgN();
+    const Shape& sh = e->sh;
+    const size_t pl = (size_t)sh.imgN();
     const size_t pl2 = pl * 4;
-    float* inp = e->sr.in[0].host.data();
+    TensorIO* rgbIn = nullptr; TensorIO* latIn = nullptr;
+    for (auto& t : e->sr.in) {
+      if (t.name == "rgb") rgbIn = &t;
+      else if (t.name == "lat") latIn = &t;
+    }
+    if (!rgbIn) rgbIn = &e->sr.in[0];
+    float* inp = rgbIn->host.data();
     constexpr float kInv = 1.f / 127.5f;
     for (size_t i = 0; i < pl; i++) {
       uint32_t p = (uint32_t)inArgb[i];
       inp[i] = ((p >> 16) & 0xFF) * kInv - 1.f;
       inp[pl + i] = ((p >> 8) & 0xFF) * kInv - 1.f;
       inp[2 * pl + i] = (p & 0xFF) * kInv - 1.f;
+    }
+    if (latIn) {
+      float* lp = latIn->host.data();
+      if (latNHWC) {
+        // Transpose NHWC [latH, latW, 32] -> NCHW [32, latH, latW]
+        for (int c = 0; c < kLatC; c++)
+          for (int h = 0; h < sh.latH; h++)
+            for (int w = 0; w < sh.latW; w++)
+              lp[(c * sh.latH + h) * sh.latW + w] = latNHWC[(h * sh.latW + w) * kLatC + c];
+      } else {
+        std::fill(latIn->host.begin(), latIn->host.end(), 0.f);
+      }
     }
     e->perfBurst(true);
     double t = e->execOnce(e->sr);

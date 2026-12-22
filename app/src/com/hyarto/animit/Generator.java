@@ -8,10 +8,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Random;
 
-/** Worker thread that owns the QNN engine (DiT + TAEF2 + optional Portrait 2x SR on Hexagon NPU). */
+/** Worker thread that owns the QNN engine (DiT + TAEF2 + optional Portrait 2x SR v1/v2 on Hexagon NPU). */
 final class Generator extends Thread {
     static final class Item {
-        long seed; int[] g, l; String caption, info; File file; Bitmap bmp, hdBmp; boolean liked; double genMs, hdMs;
+        long seed; int[] g, l; float[] lat; String caption, info; File file; Bitmap bmp, hdBmp; boolean liked; double genMs, hdMs;
         int rev = 0;
     }
 
@@ -30,6 +30,7 @@ final class Generator extends Thread {
     private final int poseMode; private final LegRig.Spec customPose; private final boolean rounderRig, coherentRecipes;
     private final int portraitPoseMode; private final PortraitRig.Spec customPortraitPose;
     private volatile boolean portraitInDistRepose;
+    private final int portraitSrMode; // 0 = Pixel SR v1, 1 = Latent+Pixel SR v2, 2 = Off
     private final Listener lis; private final Generator prev;
     private final Object lock = new Object();
     private int wanted = 0, produced = 0; private boolean paused = false, stop = false;
@@ -38,18 +39,18 @@ final class Generator extends Thread {
 
     Generator(Context c, ModelStore.Feed feed, ModelStore.Spec spec, Schema schema, Taste taste, int style, boolean ganVae,
               int poseMode, LegRig.Spec customPose, boolean rounderRig, boolean coherentRecipes,
-              int portraitPoseMode, PortraitRig.Spec customPortraitPose, boolean portraitInDistRepose, Listener l, Generator prev) {
+              int portraitPoseMode, PortraitRig.Spec customPortraitPose, boolean portraitInDistRepose, int portraitSrMode,
+              Listener l, Generator prev) {
         super("animit-gen");
         this.ctx = c.getApplicationContext(); this.feed = feed; this.spec = spec;
         this.schema = schema; this.taste = taste; this.style = style; this.ganVae = ganVae;
         this.poseMode = poseMode; this.customPose = customPose; this.rounderRig = rounderRig; this.coherentRecipes = coherentRecipes;
         this.portraitPoseMode = portraitPoseMode; this.customPortraitPose = customPortraitPose;
-        this.portraitInDistRepose = portraitInDistRepose;
+        this.portraitInDistRepose = portraitInDistRepose; this.portraitSrMode = portraitSrMode;
         this.lis = l; this.prev = prev;
     }
 
     void setPortraitInDistRepose(boolean on) { this.portraitInDistRepose = on; }
-
     void want(int n) { synchronized (lock) { if (n > wanted) { wanted = n; lock.notifyAll(); } } }
     void pause(boolean p) { synchronized (lock) { paused = p; lock.notifyAll(); } }
     void shutdown() { synchronized (lock) { stop = true; lock.notifyAll(); } }
@@ -118,11 +119,12 @@ final class Generator extends Thread {
                 else { lis.onError(vaeNote); return; }
             }
             boolean srReady = false;
-            if ("portrait".equals(feed.id)) {
+            if ("portrait".equals(feed.id) && portraitSrMode != 2) {
+                String srAsset = portraitSrMode == 1 ? "portrait_latent_sr2x_v75.ctx.bin" : "portrait_sr2x_v75.ctx.bin";
                 try {
-                    String se = Native.loadSr(h, ModelStore.vaeCtx(ctx, "portrait_sr2x_v75.ctx.bin").getPath());
+                    String se = Native.loadSr(h, ModelStore.vaeCtx(ctx, srAsset).getPath());
                     srReady = se == null;
-                    if (srReady) vaeNote += " + 2x SR";
+                    if (srReady) vaeNote += (portraitSrMode == 1 ? " + Latent SR v2" : " + Pixel SR v1");
                 } catch (Throwable ignored) {}
             }
             lis.onStatus(String.format("%s \u00b7 %s ready (%.1fs) \u00b7 %s", feed.label, spec.label, (System.nanoTime() - t0) / 1e9, vaeNote));
@@ -157,7 +159,7 @@ final class Generator extends Thread {
                         if (src == null && upTarget.file != null) src = BitmapFactory.decodeFile(upTarget.file.getPath());
                         if (src != null && src.getWidth() == feed.imgW && src.getHeight() == feed.imgH) {
                             src.getPixels(px, 0, feed.imgW, 0, 0, feed.imgW, feed.imgH);
-                            String se = Native.runSr(h, px, srOut, sm);
+                            String se = Native.runSr(h, px, upTarget.lat, srOut, sm);
                             if (se == null) {
                                 upTarget.hdBmp = Bitmap.createBitmap(srOut, feed.imgW * 2, feed.imgH * 2, Bitmap.Config.ARGB_8888);
                                 upTarget.hdMs = sm[0];
@@ -185,6 +187,7 @@ final class Generator extends Thread {
                 it.caption = schema.caption(it.g, it.l);
                 String ge = Native.generate(h, it.seed, it.g, it.l, poseMask, poseOn, lat, st);
                 if (ge != null) { lis.onError("Generate failed: " + ge); return; }
+                if ("portrait".equals(feed.id) && portraitSrMode == 1) it.lat = lat.clone();
                 long t1 = System.nanoTime();
                 String vae;
                 if (npuVae) {

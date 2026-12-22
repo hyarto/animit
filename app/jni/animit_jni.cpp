@@ -72,14 +72,21 @@ JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_loadSr(JNIEnv* env, jcla
   return jstr(env, animit::loadSr((animit::Engine*)h, str(env, ctx)));
 }
 
-JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_runSr(JNIEnv* env, jclass, jlong h, jintArray inPx, jintArray outPx, jdoubleArray ms) {
+JNIEXPORT jstring JNICALL Java_com_hyarto_animit_Native_runSr(JNIEnv* env, jclass, jlong h, jintArray inPx, jfloatArray latNHWC, jintArray outPx, jdoubleArray ms) {
   auto* e = (animit::Engine*)h;
   const auto& sh = animit::shape(e);
   static thread_local std::vector<int> inBuf, outBuf;
+  static thread_local std::vector<float> latBuf;
   inBuf.resize(sh.imgN()); outBuf.resize(sh.imgN() * 4);
   env->GetIntArrayRegion(inPx, 0, sh.imgN(), inBuf.data());
+  const float* latPtr = nullptr;
+  if (latNHWC != nullptr && env->GetArrayLength(latNHWC) == sh.latN()) {
+    latBuf.resize(sh.latN());
+    env->GetFloatArrayRegion(latNHWC, 0, sh.latN(), latBuf.data());
+    latPtr = latBuf.data();
+  }
   double t = 0;
-  std::string err = animit::runSr(e, inBuf.data(), outBuf.data(), &t);
+  std::string err = animit::runSr(e, inBuf.data(), latPtr, outBuf.data(), &t);
   if (!err.empty()) return jstr(env, err);
   env->SetIntArrayRegion(outPx, 0, sh.imgN() * 4, outBuf.data());
   if (ms) env->SetDoubleArrayRegion(ms, 0, 1, &t);

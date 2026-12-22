@@ -37,7 +37,7 @@ std::string loadVae(Engine*, const std::string& ctx);
 std::string decodeLast(Engine*, int* argb, double* ms);
 // 2x Super-Resolution graph (rgb[1,3,imgH,imgW] -> hr[1,3,2*imgH,2*imgW]); ARGB in/out, ms = NPU time.
 std::string loadSr(Engine*, const std::string& ctx);
-std::string runSr(Engine*, const int* inArgb, int* outArgb, double* ms);
+std::string runSr(Engine*, const int* inArgb, const float* latNHWC, int* outArgb, double* ms);
 const Shape& shape(const Engine*);
 void setPerf(Engine*, bool burst);
 void destroy(Engine*);
