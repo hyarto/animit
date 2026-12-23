@@ -54,7 +54,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private static final int ACCENT = 0xFFff6fa5, ACCENT2 = 0xFF8f7bff, TEXT = 0xFFeeedf6, MUTED = 0xFF8b8ba3;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService decodePool = Executors.newFixedThreadPool(3);
+    private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
+    private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+    private boolean pendingDataRefresh = false;
+    private Drawable tilePlaceholder;
     private SharedPreferences prefs;
     private FeedStore store;
     private SyncManager sync;
@@ -140,6 +143,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         super.onDestroy();
         sync.unregisterWifiCallback();
         decodePool.shutdownNow();
+        store.shutdown();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
@@ -216,6 +220,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void buildUi() {
+        tilePlaceholder = rounded(SURFACE, 0);
         rootFrame = new FrameLayout(this);
         rootFrame.setBackgroundColor(BG);
 
@@ -304,11 +309,17 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         adapter = new FeedAdapter();
         list.setAdapter(adapter);
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {
-                if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
-                    store.flushSeen();
-                    updateChipLabels();
-                    updateStatusLine();
+            @Override public void onScrollStateChanged(AbsListView view, int state) {
+                scrollState = state;
+                if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    store.flushSeenAsync();
+                    if (pendingDataRefresh) {
+                        pendingDataRefresh = false;
+                        applyDataUpdate();
+                    } else {
+                        updateChipLabels();
+                        updateStatusLine();
+                    }
                 }
             }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
@@ -389,7 +400,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (syncMsg != null) {
             msg = syncMsg;
         } else if (remoteOnline) {
-            msg = "LAN OK · " + n + " imgs · " + mb + " MB / 2 GB" + (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName);
+            msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB" + (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName);
         } else {
             msg = "Offline · " + n + " cached · " + mb + " MB";
         }
@@ -399,7 +410,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         else statusDot.set(0xFFff5c5c, false, 1600);
         if (cacheBar != null) {
             cacheBar.setProgress(Math.min(1f, store.localBytes() / (float) FeedStore.MAX_CACHE_BYTES));
-            cacheLabel.setText(mb + " MB / 2048 MB (" + n + " cached, " + store.unseenLocalCount() + " unseen, " + store.seenCount() + " seen, " + store.markedCount() + " marked)");
+            cacheLabel.setText(mb + " MB / 8192 MB (" + n + " cached, " + store.unseenLocalCount() + " unseen, " + store.seenCount() + " seen, " + store.markedCount() + " marked)");
         }
         if (workerBtn != null) {
             workerBtn.setText(remoteWorkerRunning ? "Stop .16 Worker" : "Start .16 Worker");
@@ -418,24 +429,30 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     @Override public void onDataUpdated() {
         ui.post(() -> {
-            if (onlyMarked) {
-                rebuildDisplay();
-            } else if (displayItems.isEmpty()) {
-                rebuildDisplay();
-            } else {
-                List<FeedItem> incoming = store.listNewUnseenTail(displayedIds);
-                if (!incoming.isEmpty()) {
-                    for (FeedItem it : incoming) {
-                        displayItems.add(it);
-                        displayedIds.add(it.id);
-                    }
-                    emptyHint.setVisibility(View.GONE);
-                    adapter.notifyDataSetChanged();
-                }
-                updateChipLabels();
+            if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                pendingDataRefresh = true;
+                return;
             }
-            updateStatusLine();
+            applyDataUpdate();
         });
+    }
+
+    private void applyDataUpdate() {
+        if (onlyMarked || displayItems.isEmpty()) {
+            rebuildDisplay();
+        } else {
+            List<FeedItem> incoming = store.listNewUnseenTail(displayedIds);
+            if (!incoming.isEmpty()) {
+                for (FeedItem it : incoming) {
+                    displayItems.add(it);
+                    displayedIds.add(it.id);
+                }
+                emptyHint.setVisibility(View.GONE);
+                adapter.notifyDataSetChanged();
+            }
+            updateChipLabels();
+        }
+        updateStatusLine();
     }
 
     @Override public void onPingInfo(JSONObject ping) {
@@ -449,6 +466,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     // --------------------------------------------------------- Feed Adapter
+    private static final class CellHolder {
+        AspectImageView iv;
+        TextView heart;
+        FeedItem item;
+        float lastRatio = -1f;
+        long lastTap = 0L;
+    }
+
     private final class FeedAdapter extends BaseAdapter {
         @Override public int getCount() {
             return (displayItems.size() + cols - 1) / cols;
@@ -481,6 +506,25 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     hp.rightMargin = dp(6);
                     cell.addView(heart, hp);
                     roundClip(cell, 10);
+
+                    CellHolder holder = new CellHolder();
+                    holder.iv = iv;
+                    holder.heart = heart;
+                    cell.setTag(holder);
+                    cell.setOnClickListener(v -> {
+                        FeedItem cur = holder.item;
+                        if (cur == null) return;
+                        long now = System.currentTimeMillis();
+                        if (now - holder.lastTap < 280) {
+                            holder.lastTap = 0;
+                            toggleMark(cur, cell);
+                        } else {
+                            holder.lastTap = now;
+                            ui.postDelayed(() -> {
+                                if (holder.lastTap == now && holder.item == cur) openViewer(cur);
+                            }, 290);
+                        }
+                    });
                     row.addView(cell, lp);
                 }
             }
@@ -490,57 +534,59 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
             for (int c = 0; c < cols; c++) {
                 FrameLayout cell = (FrameLayout) row.getChildAt(c);
-                AspectImageView iv = (AspectImageView) cell.getChildAt(0);
-                TextView heart = (TextView) cell.getChildAt(1);
+                CellHolder holder = (CellHolder) cell.getTag();
+                AspectImageView iv = holder.iv;
+                TextView heart = holder.heart;
                 int idx = rowIdx * cols + c;
                 if (idx >= displayItems.size()) {
                     cell.setVisibility(View.INVISIBLE);
+                    holder.item = null;
                     iv.setTag(null);
                     continue;
                 }
                 cell.setVisibility(View.VISIBLE);
                 FeedItem it = displayItems.get(idx);
-                iv.setRatio(Math.min(2.0f, Math.max(0.5f, it.ratio())));
+                holder.item = it;
+                float r = Math.min(2.0f, Math.max(0.5f, it.ratio()));
+                if (Math.abs(r - holder.lastRatio) > 0.005f) {
+                    holder.lastRatio = r;
+                    iv.setRatio(r);
+                }
                 heart.setVisibility(it.marked ? View.VISIBLE : View.GONE);
 
                 String bindKey = it.id + "@" + tileW;
                 if (!bindKey.equals(iv.getTag())) {
                     iv.setTag(bindKey);
+                    iv.animate().cancel();
                     Bitmap cached = store.getCached(bindKey);
                     if (cached != null && !cached.isRecycled()) {
                         iv.setImageBitmap(cached);
+                        iv.setAlpha(1f);
                     } else if (store.hasLocalFile(it)) {
-                        iv.setImageDrawable(new Shimmer(SURFACE, SURFACE2, (it.seq * 137) % 1700));
+                        iv.setImageDrawable(tilePlaceholder);
+                        iv.setAlpha(1f);
                         decodePool.execute(() -> {
+                            if (!bindKey.equals(iv.getTag())) return;
                             Bitmap bmp = store.decodeThumb(it, tileW);
-                            if (bmp == null) return;
+                            if (bmp == null || !bindKey.equals(iv.getTag())) return;
                             ui.post(() -> {
                                 if (bindKey.equals(iv.getTag())) {
+                                    iv.animate().cancel();
                                     iv.setImageBitmap(bmp);
-                                    iv.setAlpha(0f);
-                                    iv.animate().alpha(1f).setDuration(180).start();
+                                    if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING) {
+                                        iv.setAlpha(1f);
+                                    } else {
+                                        iv.setAlpha(0f);
+                                        iv.animate().alpha(1f).setDuration(110).start();
+                                    }
                                 }
                             });
                         });
                     } else {
-                        iv.setImageDrawable(rounded(SURFACE, 10));
+                        iv.setImageDrawable(tilePlaceholder);
+                        iv.setAlpha(1f);
                     }
                 }
-
-                // Single tap viewer / double tap heart burst
-                final long[] lastTap = {0};
-                cell.setOnClickListener(v -> {
-                    long now = System.currentTimeMillis();
-                    if (now - lastTap[0] < 280) {
-                        lastTap[0] = 0;
-                        toggleMark(it, cell);
-                    } else {
-                        lastTap[0] = now;
-                        ui.postDelayed(() -> {
-                            if (lastTap[0] == now) openViewer(it);
-                        }, 290);
-                    }
-                });
             }
             return row;
         }
@@ -760,7 +806,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         settingsBody.addView(btnRow1);
 
         // Cache usage
-        TextView ch = tv("Local Rolling WebP Cache (2 GB max)", 12, MUTED);
+        TextView ch = tv("Local Rolling WebP Cache (8 GB max)", 12, MUTED);
         ch.setPadding(0, dp(18), 0, dp(4));
         settingsBody.addView(ch);
         cacheLabel = tv("", 12.5f, TEXT);

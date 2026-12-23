@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class SyncManager {
     interface Listener {
@@ -138,7 +139,7 @@ final class SyncManager {
                 }
 
                 // 2. Fetch latest manifest
-                JSONObject mf = getJson(serverUrl + "/api/feed/manifest?after_seq=0&limit=5000&order=desc", 10000);
+                JSONObject mf = getJson(serverUrl + "/api/feed/manifest?after_seq=0&limit=10000&order=desc", 10000);
                 JSONArray items = mf.optJSONArray("items");
                 if (items == null) items = new JSONArray();
 
@@ -150,7 +151,7 @@ final class SyncManager {
                     if (it.webpName.isEmpty() || it.webpUrl.isEmpty()) continue;
                     // Skip re-downloading already-seen unmarked items
                     if (store.isSeen(it.id) && !it.marked) continue;
-                    // Only pull newest items that fit inside 2 GiB rolling cache
+                    // Only pull newest items that fit inside 8 GiB rolling cache
                     if (budgetBytes + it.webpBytes > FeedStore.MAX_CACHE_BYTES && !it.marked) continue;
                     budgetBytes += it.webpBytes;
                     if (!store.hasLocalFile(it)) {
@@ -169,6 +170,7 @@ final class SyncManager {
                 }
 
                 AtomicInteger done = new AtomicInteger(0);
+                AtomicLong lastNotifyMs = new AtomicLong(0L);
                 int total = toDownload.size();
                 if (listener != null) listener.onState(true, true, "Syncing 0/" + total);
 
@@ -180,17 +182,26 @@ final class SyncManager {
                         File tmp = new File(dst.getParentFile(), dst.getName() + ".part");
                         try {
                             downloadFile(serverUrl + it.webpUrl, tmp, 15000);
-                            if (tmp.length() > 0 && !tmp.renameTo(dst)) {
+                            if (tmp.length() > 0 && tmp.renameTo(dst)) {
+                                store.registerLocalFile(it.webpName, dst.length());
+                            } else {
                                 tmp.delete();
                             }
                         } catch (Exception ignored) {
                             tmp.delete();
                         }
                         int d = done.incrementAndGet();
-                        if (d % 4 == 0 || d == total) {
-                            if (listener != null) {
+                        if (listener != null) {
+                            if (d == total) {
                                 listener.onState(true, true, "Syncing " + d + "/" + total);
                                 listener.onDataUpdated();
+                            } else if (d % 20 == 0) {
+                                long now = System.currentTimeMillis();
+                                long prev = lastNotifyMs.get();
+                                if (now - prev >= 1500L && lastNotifyMs.compareAndSet(prev, now)) {
+                                    listener.onState(true, true, "Syncing " + d + "/" + total);
+                                    listener.onDataUpdated();
+                                }
                             }
                         }
                     }));

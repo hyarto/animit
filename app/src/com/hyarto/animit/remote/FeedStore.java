@@ -26,9 +26,14 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 final class FeedStore {
-    static final long MAX_CACHE_BYTES = 2L * 1024 * 1024 * 1024; // 2.0 GiB
+    static final long MAX_CACHE_BYTES = 8L * 1024 * 1024 * 1024; // 8.0 GiB
 
     private final File rootDir;
     private final File webpDir;
@@ -39,8 +44,11 @@ final class FeedStore {
     private final HashMap<String, FeedItem> byId = new HashMap<>();
     private final ArrayList<FeedItem> allItems = new ArrayList<>();
     private final HashMap<String, Boolean> pendingMarks = new HashMap<>();
-    private final HashSet<String> seenIds = new HashSet<>();
-    private boolean seenDirty = false;
+    private final Set<String> seenIds = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean seenDirty = new AtomicBoolean(false);
+    private final ConcurrentHashMap<String, Long> localFileSizes = new ConcurrentHashMap<>();
+    private final AtomicLong localBytesTotal = new AtomicLong(0L);
+    private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private final LruCache<String, Bitmap> bmpCache;
 
     FeedStore(Context ctx) {
@@ -53,7 +61,7 @@ final class FeedStore {
         seenFile = new File(rootDir, "seen_ids.json");
 
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
-        int cacheKb = Math.max(16 * 1024, maxKb / 6);
+        int cacheKb = Math.max(24 * 1024, maxKb / 4);
         bmpCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override
             protected int sizeOf(String key, Bitmap value) {
@@ -69,8 +77,20 @@ final class FeedStore {
     }
 
     boolean hasLocalFile(FeedItem item) {
-        File f = fileFor(item);
-        return f != null && f.isFile() && f.length() > 0;
+        return item != null && item.webpName != null && !item.webpName.isEmpty()
+                && localFileSizes.containsKey(item.webpName);
+    }
+
+    void registerLocalFile(String webpName, long len) {
+        if (webpName == null || webpName.isEmpty() || len <= 0L) return;
+        Long prev = localFileSizes.put(webpName, len);
+        localBytesTotal.addAndGet(len - (prev != null ? prev : 0L));
+    }
+
+    private void unregisterLocalFile(String webpName) {
+        if (webpName == null || webpName.isEmpty()) return;
+        Long prev = localFileSizes.remove(webpName);
+        if (prev != null) localBytesTotal.addAndGet(-prev);
     }
 
     private synchronized void load() {
@@ -78,7 +98,27 @@ final class FeedStore {
         allItems.clear();
         pendingMarks.clear();
         seenIds.clear();
-        seenDirty = false;
+        seenDirty.set(false);
+        localFileSizes.clear();
+        localBytesTotal.set(0L);
+        try {
+            File[] files = webpDir.listFiles();
+            if (files != null) {
+                long total = 0L;
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String nm = f.getName();
+                    if (nm.endsWith(".part") || nm.endsWith(".tmp")) continue;
+                    long len = f.length();
+                    if (len > 0L) {
+                        localFileSizes.put(nm, len);
+                        total += len;
+                    }
+                }
+                localBytesTotal.set(total);
+            }
+        } catch (Exception ignored) {
+        }
         try {
             if (indexFile.isFile()) {
                 JSONArray arr = new JSONArray(readAll(indexFile));
@@ -116,34 +156,50 @@ final class FeedStore {
         sortNewestFirst();
     }
 
-    synchronized boolean isSeen(String id) {
+    boolean isSeen(String id) {
         return id != null && seenIds.contains(id);
     }
 
-    synchronized boolean markSeen(String id) {
+    boolean markSeen(String id) {
         if (id == null || id.isEmpty()) return false;
         if (seenIds.add(id)) {
-            seenDirty = true;
+            seenDirty.set(true);
             return true;
         }
         return false;
     }
 
-    synchronized void flushSeen() {
-        if (!seenDirty) return;
+    void flushSeenAsync() {
+        if (!seenDirty.compareAndSet(true, false)) return;
+        final ArrayList<String> snapshot = new ArrayList<>(seenIds);
         try {
-            JSONArray arr = new JSONArray();
-            for (String sid : seenIds) arr.put(sid);
-            writeAtomic(seenFile, arr.toString().getBytes("UTF-8"));
-            seenDirty = false;
+            ioExec.execute(() -> {
+                try {
+                    JSONArray arr = new JSONArray();
+                    for (String sid : snapshot) arr.put(sid);
+                    writeAtomic(seenFile, arr.toString().getBytes("UTF-8"));
+                } catch (Exception ignored) {
+                    seenDirty.set(true);
+                }
+            });
         } catch (Exception ignored) {
+            seenDirty.set(true);
         }
     }
 
-    synchronized void clearSeen() {
+    void flushSeen() {
+        flushSeenAsync();
+    }
+
+    void shutdown() {
+        flushSeenAsync();
+        ioExec.shutdown();
+    }
+
+    void clearSeen() {
         seenIds.clear();
-        seenDirty = true;
-        flushSeen();
+        seenDirty.set(true);
+        flushSeenAsync();
     }
 
     synchronized int unseenLocalCount() {
@@ -154,7 +210,7 @@ final class FeedStore {
         return c;
     }
 
-    synchronized int seenCount() {
+    int seenCount() {
         return seenIds.size();
     }
 
@@ -166,7 +222,13 @@ final class FeedStore {
         try {
             JSONArray arr = new JSONArray();
             for (FeedItem it : allItems) arr.put(it.toJson());
-            writeAtomic(indexFile, arr.toString().getBytes("UTF-8"));
+            final byte[] data = arr.toString().getBytes("UTF-8");
+            ioExec.execute(() -> {
+                try {
+                    writeAtomic(indexFile, data);
+                } catch (Exception ignored) {
+                }
+            });
         } catch (Exception ignored) {
         }
     }
@@ -175,7 +237,13 @@ final class FeedStore {
         try {
             JSONObject o = new JSONObject();
             for (Map.Entry<String, Boolean> e : pendingMarks.entrySet()) o.put(e.getKey(), e.getValue());
-            writeAtomic(pendingMarksFile, o.toString().getBytes("UTF-8"));
+            final byte[] data = o.toString().getBytes("UTF-8");
+            ioExec.execute(() -> {
+                try {
+                    writeAtomic(pendingMarksFile, data);
+                } catch (Exception ignored) {
+                }
+            });
         } catch (Exception ignored) {
         }
     }
@@ -255,10 +323,8 @@ final class FeedStore {
         return out;
     }
 
-    synchronized int localCount() {
-        int c = 0;
-        for (FeedItem it : allItems) if (hasLocalFile(it)) c++;
-        return c;
+    int localCount() {
+        return localFileSizes.size();
     }
 
     synchronized int markedCount() {
@@ -267,13 +333,8 @@ final class FeedStore {
         return c;
     }
 
-    synchronized long localBytes() {
-        long sum = 0;
-        File[] files = webpDir.listFiles();
-        if (files != null) {
-            for (File f : files) if (f.isFile()) sum += f.length();
-        }
-        return sum;
+    long localBytes() {
+        return Math.max(0L, localBytesTotal.get());
     }
 
     synchronized int pruneToCap(long maxBytes) {
@@ -295,6 +356,7 @@ final class FeedStore {
                 if (f != null && f.isFile()) {
                     long len = f.length();
                     if (f.delete()) {
+                        unregisterLocalFile(it.webpName);
                         total -= len;
                         removed++;
                     }
@@ -310,7 +372,10 @@ final class FeedStore {
         for (FeedItem it : allItems) {
             if (it.marked) continue;
             File f = fileFor(it);
-            if (f != null && f.isFile() && f.delete()) removed++;
+            if (f != null && f.isFile() && f.delete()) {
+                unregisterLocalFile(it.webpName);
+                removed++;
+            }
         }
         bmpCache.evictAll();
         saveIndex();
