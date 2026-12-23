@@ -28,6 +28,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -42,6 +43,7 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +60,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private SyncManager sync;
 
     private List<FeedItem> displayItems = new ArrayList<>();
+    private final HashSet<String> displayedIds = new HashSet<>();
     private boolean onlyMarked = false, shuffled = false;
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
@@ -67,7 +70,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private FrameLayout rootFrame, settingsLayer, viewerLayer;
     private ListView list;
     private FeedAdapter adapter;
-    private TextView statusTv, modeChip, orderChip, layoutBtn, emptyHint;
+    private TextView statusTv, modeChip, orderChip, layoutBtn, clearSeenChip, emptyHint;
     private PulseDot statusDot;
     private LinearLayout settingsBody, viewerBox;
     private AspectImageView viewerImg;
@@ -130,6 +133,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     @Override protected void onPause() {
         super.onPause();
         ui.removeCallbacks(autoSyncTick);
+        store.flushSeen();
     }
 
     @Override protected void onDestroy() {
@@ -268,7 +272,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             updateChipLabels();
             rebuildDisplay();
         });
-        orderChip = pill(shuffled ? "Shuffle" : "Newest", SURFACE2, TEXT, () -> {
+        orderChip = pill(shuffled ? "Shuffle" : "Oldest", SURFACE2, TEXT, () -> {
             shuffled = !shuffled;
             if (shuffled) shuffleSeed = System.currentTimeMillis();
             prefs.edit().putBoolean("shuffled", shuffled).apply();
@@ -276,10 +280,17 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             rebuildDisplay();
         });
         layoutBtn = pill("x" + cols, SURFACE2, TEXT, () -> setCols(cols == 3 ? 1 : cols + 1));
+        clearSeenChip = pill("✓ 清已看", SURFACE2, TEXT, () -> {
+            store.flushSeen();
+            rebuildDisplay();
+            list.setSelection(0);
+            updateStatusLine();
+        });
 
         addChip(chips, modeChip);
         addChip(chips, orderChip);
         addChip(chips, layoutBtn);
+        addChip(chips, clearSeenChip);
         hsv.addView(chips);
         header.addView(hsv);
         main.addView(header);
@@ -292,6 +303,27 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         list.setSelector(android.R.color.transparent);
         adapter = new FeedAdapter();
         list.setAdapter(adapter);
+        list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    store.flushSeen();
+                    updateChipLabels();
+                    updateStatusLine();
+                }
+            }
+            @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (onlyMarked || visibleItemCount <= 0 || displayItems.isEmpty()) return;
+                int lastRow = Math.min(totalItemCount - 1, firstVisibleItem + visibleItemCount - 1);
+                for (int r = Math.max(0, firstVisibleItem); r <= lastRow; r++) {
+                    for (int c = 0; c < cols; c++) {
+                        int idx = r * cols + c;
+                        if (idx >= 0 && idx < displayItems.size()) {
+                            store.markSeen(displayItems.get(idx).id);
+                        }
+                    }
+                }
+            }
+        });
         feedWrap.addView(list, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         emptyHint = tv("No synced WebP images yet.\nConnect to LAN Wi-Fi or tap ↻ to sync from Box .16.", 13.5f, MUTED);
@@ -314,10 +346,13 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void updateChipLabels() {
-        modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed");
+        modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed (" + store.unseenLocalCount() + ")");
         modeChip.setBackground(ripple(onlyMarked ? rounded(0xFFd63384, 20) : gradient(20, ACCENT, ACCENT2), 20));
-        orderChip.setText(shuffled ? "Shuffle" : "Newest");
+        orderChip.setText(shuffled ? "Shuffle" : "Oldest");
         layoutBtn.setText("x" + cols);
+        if (clearSeenChip != null) {
+            clearSeenChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
+        }
     }
 
     private void setCols(int c) {
@@ -331,11 +366,17 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private void rebuildDisplay() {
         displayItems = store.listFeed(onlyMarked, shuffled, shuffleSeed);
+        displayedIds.clear();
+        for (FeedItem it : displayItems) displayedIds.add(it.id);
         emptyHint.setVisibility(displayItems.isEmpty() ? View.VISIBLE : View.GONE);
         if (displayItems.isEmpty()) {
-            emptyHint.setText(onlyMarked
-                    ? "No marked favorites yet.\nDouble-tap any image or press ♥ in the viewer."
-                    : "No synced WebP images yet.\nConnect to LAN Wi-Fi (" + sync.getServerUrl() + ") or tap ↻.");
+            if (onlyMarked) {
+                emptyHint.setText("No marked favorites yet.\nDouble-tap any image or press ♥ in the viewer.");
+            } else if (store.seenCount() > 0) {
+                emptyHint.setText("All synced images viewed!\nWaiting for new images from Box .16… (or Reset Seen in ⚙)");
+            } else {
+                emptyHint.setText("No synced WebP images yet.\nConnect to LAN Wi-Fi (" + sync.getServerUrl() + ") or tap ↻.");
+            }
         }
         updateChipLabels();
         adapter.notifyDataSetChanged();
@@ -358,7 +399,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         else statusDot.set(0xFFff5c5c, false, 1600);
         if (cacheBar != null) {
             cacheBar.setProgress(Math.min(1f, store.localBytes() / (float) FeedStore.MAX_CACHE_BYTES));
-            cacheLabel.setText(mb + " MB / 2048 MB (" + n + " imgs, " + store.markedCount() + " marked)");
+            cacheLabel.setText(mb + " MB / 2048 MB (" + n + " cached, " + store.unseenLocalCount() + " unseen, " + store.seenCount() + " seen, " + store.markedCount() + " marked)");
         }
         if (workerBtn != null) {
             workerBtn.setText(remoteWorkerRunning ? "Stop .16 Worker" : "Start .16 Worker");
@@ -377,7 +418,22 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     @Override public void onDataUpdated() {
         ui.post(() -> {
-            rebuildDisplay();
+            if (onlyMarked) {
+                rebuildDisplay();
+            } else if (displayItems.isEmpty()) {
+                rebuildDisplay();
+            } else {
+                List<FeedItem> incoming = store.listNewUnseenTail(displayedIds);
+                if (!incoming.isEmpty()) {
+                    for (FeedItem it : incoming) {
+                        displayItems.add(it);
+                        displayedIds.add(it.id);
+                    }
+                    emptyHint.setVisibility(View.GONE);
+                    adapter.notifyDataSetChanged();
+                }
+                updateChipLabels();
+            }
             updateStatusLine();
         });
     }
@@ -572,6 +628,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void openViewer(FeedItem it) {
+        store.markSeen(it.id);
+        store.flushSeen();
         viewerItem = it;
         viewerImg.setRatio(Math.min(2.0f, Math.max(0.5f, it.ratio())));
         viewerImg.setImageDrawable(new Shimmer(SURFACE, SURFACE2, 0));
@@ -713,13 +771,22 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         blp.bottomMargin = dp(10);
         settingsBody.addView(cacheBar, blp);
 
+        LinearLayout cacheBtns = new LinearLayout(this);
         TextView clearBtn = pill("Clear Non-Marked Cache", SURFACE2, 0xFFfca5a5, () -> {
             int rem = store.clearUnmarkedCache();
             Toast.makeText(this, "Removed " + rem + " cached images", Toast.LENGTH_SHORT).show();
             rebuildDisplay();
             updateStatusLine();
         });
-        settingsBody.addView(clearBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView resetSeenBtn = pill("Reset Seen History", SURFACE2, TEXT, () -> {
+            store.clearSeen();
+            rebuildDisplay();
+            updateStatusLine();
+            Toast.makeText(this, "Seen history cleared", Toast.LENGTH_SHORT).show();
+        });
+        addChip(cacheBtns, clearBtn);
+        cacheBtns.addView(resetSeenBtn);
+        settingsBody.addView(cacheBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Remote worker control
         TextView rh = tv("Remote 24h Worker (.16)", 12, MUTED);

@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -147,6 +148,8 @@ final class SyncManager {
                     FeedItem it = FeedItem.fromJson(items.getJSONObject(i));
                     store.upsert(it);
                     if (it.webpName.isEmpty() || it.webpUrl.isEmpty()) continue;
+                    // Skip re-downloading already-seen unmarked items
+                    if (store.isSeen(it.id) && !it.marked) continue;
                     // Only pull newest items that fit inside 2 GiB rolling cache
                     if (budgetBytes + it.webpBytes > FeedStore.MAX_CACHE_BYTES && !it.marked) continue;
                     budgetBytes += it.webpBytes;
@@ -154,6 +157,8 @@ final class SyncManager {
                         toDownload.add(it);
                     }
                 }
+                // Reverse so oldest unseen items download first and appear at the top
+                Collections.reverse(toDownload);
                 store.finalizeSortAndSave();
                 if (listener != null) listener.onDataUpdated();
 

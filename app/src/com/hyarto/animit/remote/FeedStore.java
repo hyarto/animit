@@ -21,9 +21,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class FeedStore {
     static final long MAX_CACHE_BYTES = 2L * 1024 * 1024 * 1024; // 2.0 GiB
@@ -32,10 +34,13 @@ final class FeedStore {
     private final File webpDir;
     private final File indexFile;
     private final File pendingMarksFile;
+    private final File seenFile;
 
     private final HashMap<String, FeedItem> byId = new HashMap<>();
     private final ArrayList<FeedItem> allItems = new ArrayList<>();
     private final HashMap<String, Boolean> pendingMarks = new HashMap<>();
+    private final HashSet<String> seenIds = new HashSet<>();
+    private boolean seenDirty = false;
     private final LruCache<String, Bitmap> bmpCache;
 
     FeedStore(Context ctx) {
@@ -45,6 +50,7 @@ final class FeedStore {
         webpDir.mkdirs();
         indexFile = new File(rootDir, "index.json");
         pendingMarksFile = new File(rootDir, "pending_marks.json");
+        seenFile = new File(rootDir, "seen_ids.json");
 
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(16 * 1024, maxKb / 6);
@@ -71,6 +77,8 @@ final class FeedStore {
         byId.clear();
         allItems.clear();
         pendingMarks.clear();
+        seenIds.clear();
+        seenDirty = false;
         try {
             if (indexFile.isFile()) {
                 JSONArray arr = new JSONArray(readAll(indexFile));
@@ -95,7 +103,59 @@ final class FeedStore {
             }
         } catch (Exception ignored) {
         }
+        try {
+            if (seenFile.isFile()) {
+                JSONArray sarr = new JSONArray(readAll(seenFile));
+                for (int i = 0; i < sarr.length(); i++) {
+                    String sid = sarr.optString(i, "");
+                    if (!sid.isEmpty()) seenIds.add(sid);
+                }
+            }
+        } catch (Exception ignored) {
+        }
         sortNewestFirst();
+    }
+
+    synchronized boolean isSeen(String id) {
+        return id != null && seenIds.contains(id);
+    }
+
+    synchronized boolean markSeen(String id) {
+        if (id == null || id.isEmpty()) return false;
+        if (seenIds.add(id)) {
+            seenDirty = true;
+            return true;
+        }
+        return false;
+    }
+
+    synchronized void flushSeen() {
+        if (!seenDirty) return;
+        try {
+            JSONArray arr = new JSONArray();
+            for (String sid : seenIds) arr.put(sid);
+            writeAtomic(seenFile, arr.toString().getBytes("UTF-8"));
+            seenDirty = false;
+        } catch (Exception ignored) {
+        }
+    }
+
+    synchronized void clearSeen() {
+        seenIds.clear();
+        seenDirty = true;
+        flushSeen();
+    }
+
+    synchronized int unseenLocalCount() {
+        int c = 0;
+        for (FeedItem it : allItems) {
+            if (hasLocalFile(it) && !seenIds.contains(it.id)) c++;
+        }
+        return c;
+    }
+
+    synchronized int seenCount() {
+        return seenIds.size();
     }
 
     private void sortNewestFirst() {
@@ -169,12 +229,29 @@ final class FeedStore {
             if (onlyMarked) {
                 if (it.marked && (hasLocalFile(it) || it.hasHfArchive())) out.add(it);
             } else {
-                if (hasLocalFile(it)) out.add(it);
+                if (hasLocalFile(it) && !seenIds.contains(it.id)) out.add(it);
             }
+        }
+        if (onlyMarked) {
+            Collections.sort(out, (a, b) -> Long.compare(b.seq, a.seq));
+        } else {
+            Collections.sort(out, Comparator.comparingLong(a -> a.seq));
         }
         if (shuffled && !out.isEmpty()) {
             Collections.shuffle(out, new java.util.Random(shuffleSeed));
         }
+        return out;
+    }
+
+    synchronized List<FeedItem> listNewUnseenTail(Set<String> alreadyDisplayedIds) {
+        ArrayList<FeedItem> out = new ArrayList<>();
+        for (FeedItem it : allItems) {
+            if (hasLocalFile(it) && !seenIds.contains(it.id)
+                    && (alreadyDisplayedIds == null || !alreadyDisplayedIds.contains(it.id))) {
+                out.add(it);
+            }
+        }
+        Collections.sort(out, Comparator.comparingLong(a -> a.seq));
         return out;
     }
 
@@ -202,19 +279,25 @@ final class FeedStore {
     synchronized int pruneToCap(long maxBytes) {
         long total = localBytes();
         if (total <= maxBytes) return 0;
-        // Sort oldest first; skip marked items unless we still exceed cap
+        // Pass 1: evict seen & unmarked oldest first. Pass 2: evict unseen & unmarked oldest first.
         ArrayList<FeedItem> oldest = new ArrayList<>(allItems);
         Collections.sort(oldest, Comparator.comparingLong(a -> a.seq));
         int removed = 0;
-        for (FeedItem it : oldest) {
-            if (total <= maxBytes) break;
-            if (it.marked) continue;
-            File f = fileFor(it);
-            if (f != null && f.isFile()) {
-                long len = f.length();
-                if (f.delete()) {
-                    total -= len;
-                    removed++;
+        for (int pass = 0; pass < 2 && total > maxBytes; pass++) {
+            boolean onlySeen = (pass == 0);
+            for (FeedItem it : oldest) {
+                if (total <= maxBytes) break;
+                if (it.marked) continue;
+                boolean isSeen = seenIds.contains(it.id);
+                if (onlySeen && !isSeen) continue;
+                if (!onlySeen && isSeen) continue;
+                File f = fileFor(it);
+                if (f != null && f.isFile()) {
+                    long len = f.length();
+                    if (f.delete()) {
+                        total -= len;
+                        removed++;
+                    }
                 }
             }
         }
