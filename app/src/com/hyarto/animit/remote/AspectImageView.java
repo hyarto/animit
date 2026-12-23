@@ -1,4 +1,4 @@
-package com.hyarto.animit;
+package com.hyarto.animit.remote;
 
 import android.content.Context;
 import android.widget.ImageView;

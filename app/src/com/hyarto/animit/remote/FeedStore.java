@@ -1,0 +1,318 @@
+package com.hyarto.animit.remote;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.util.LruCache;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+
+final class FeedStore {
+    static final long MAX_CACHE_BYTES = 2L * 1024 * 1024 * 1024; // 2.0 GiB
+
+    private final File rootDir;
+    private final File webpDir;
+    private final File indexFile;
+    private final File pendingMarksFile;
+
+    private final HashMap<String, FeedItem> byId = new HashMap<>();
+    private final ArrayList<FeedItem> allItems = new ArrayList<>();
+    private final HashMap<String, Boolean> pendingMarks = new HashMap<>();
+    private final LruCache<String, Bitmap> bmpCache;
+
+    FeedStore(Context ctx) {
+        File ext = ctx.getExternalFilesDir("feed");
+        rootDir = ext != null ? ext : new File(ctx.getFilesDir(), "feed");
+        webpDir = new File(rootDir, "webp");
+        webpDir.mkdirs();
+        indexFile = new File(rootDir, "index.json");
+        pendingMarksFile = new File(rootDir, "pending_marks.json");
+
+        int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
+        int cacheKb = Math.max(16 * 1024, maxKb / 6);
+        bmpCache = new LruCache<String, Bitmap>(cacheKb) {
+            @Override
+            protected int sizeOf(String key, Bitmap value) {
+                return value.getByteCount() / 1024;
+            }
+        };
+        load();
+    }
+
+    File fileFor(FeedItem item) {
+        if (item == null || item.webpName == null || item.webpName.isEmpty()) return null;
+        return new File(webpDir, item.webpName);
+    }
+
+    boolean hasLocalFile(FeedItem item) {
+        File f = fileFor(item);
+        return f != null && f.isFile() && f.length() > 0;
+    }
+
+    private synchronized void load() {
+        byId.clear();
+        allItems.clear();
+        pendingMarks.clear();
+        try {
+            if (indexFile.isFile()) {
+                JSONArray arr = new JSONArray(readAll(indexFile));
+                for (int i = 0; i < arr.length(); i++) {
+                    FeedItem it = FeedItem.fromJson(arr.getJSONObject(i));
+                    if (!it.id.isEmpty()) {
+                        byId.put(it.id, it);
+                        allItems.add(it);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (pendingMarksFile.isFile()) {
+                JSONObject o = new JSONObject(readAll(pendingMarksFile));
+                Iterator<String> keys = o.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    pendingMarks.put(k, o.optBoolean(k, false));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        sortNewestFirst();
+    }
+
+    private void sortNewestFirst() {
+        Collections.sort(allItems, (a, b) -> Long.compare(b.seq, a.seq));
+    }
+
+    synchronized void saveIndex() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (FeedItem it : allItems) arr.put(it.toJson());
+            writeAtomic(indexFile, arr.toString().getBytes("UTF-8"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void savePendingMarks() {
+        try {
+            JSONObject o = new JSONObject();
+            for (Map.Entry<String, Boolean> e : pendingMarks.entrySet()) o.put(e.getKey(), e.getValue());
+            writeAtomic(pendingMarksFile, o.toString().getBytes("UTF-8"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    synchronized void upsert(FeedItem incoming) {
+        FeedItem ex = byId.get(incoming.id);
+        if (ex == null) {
+            byId.put(incoming.id, incoming);
+            allItems.add(incoming);
+        } else {
+            // Preserve pending local mark if not yet flushed to server
+            if (!pendingMarks.containsKey(incoming.id)) {
+                ex.marked = incoming.marked;
+            }
+            ex.archiveState = incoming.archiveState;
+            ex.hfRepo = incoming.hfRepo;
+            ex.hfShard = incoming.hfShard;
+            ex.hfMember = incoming.hfMember;
+            if (incoming.webpBytes > 0) ex.webpBytes = incoming.webpBytes;
+        }
+    }
+
+    synchronized void finalizeSortAndSave() {
+        sortNewestFirst();
+        saveIndex();
+    }
+
+    synchronized void setMarkedLocal(String id, boolean marked, boolean queueSync) {
+        FeedItem it = byId.get(id);
+        if (it != null) it.marked = marked;
+        if (queueSync) {
+            pendingMarks.put(id, marked);
+            savePendingMarks();
+        }
+        saveIndex();
+    }
+
+    synchronized void clearPendingMark(String id) {
+        if (pendingMarks.remove(id) != null) {
+            savePendingMarks();
+        }
+    }
+
+    synchronized Map<String, Boolean> snapshotPendingMarks() {
+        return new HashMap<>(pendingMarks);
+    }
+
+    synchronized List<FeedItem> listFeed(boolean onlyMarked, boolean shuffled, long shuffleSeed) {
+        ArrayList<FeedItem> out = new ArrayList<>();
+        for (FeedItem it : allItems) {
+            if (onlyMarked) {
+                if (it.marked && (hasLocalFile(it) || it.hasHfArchive())) out.add(it);
+            } else {
+                if (hasLocalFile(it)) out.add(it);
+            }
+        }
+        if (shuffled && !out.isEmpty()) {
+            Collections.shuffle(out, new java.util.Random(shuffleSeed));
+        }
+        return out;
+    }
+
+    synchronized int localCount() {
+        int c = 0;
+        for (FeedItem it : allItems) if (hasLocalFile(it)) c++;
+        return c;
+    }
+
+    synchronized int markedCount() {
+        int c = 0;
+        for (FeedItem it : allItems) if (it.marked) c++;
+        return c;
+    }
+
+    synchronized long localBytes() {
+        long sum = 0;
+        File[] files = webpDir.listFiles();
+        if (files != null) {
+            for (File f : files) if (f.isFile()) sum += f.length();
+        }
+        return sum;
+    }
+
+    synchronized int pruneToCap(long maxBytes) {
+        long total = localBytes();
+        if (total <= maxBytes) return 0;
+        // Sort oldest first; skip marked items unless we still exceed cap
+        ArrayList<FeedItem> oldest = new ArrayList<>(allItems);
+        Collections.sort(oldest, Comparator.comparingLong(a -> a.seq));
+        int removed = 0;
+        for (FeedItem it : oldest) {
+            if (total <= maxBytes) break;
+            if (it.marked) continue;
+            File f = fileFor(it);
+            if (f != null && f.isFile()) {
+                long len = f.length();
+                if (f.delete()) {
+                    total -= len;
+                    removed++;
+                }
+            }
+        }
+        if (removed > 0) saveIndex();
+        return removed;
+    }
+
+    synchronized int clearUnmarkedCache() {
+        int removed = 0;
+        for (FeedItem it : allItems) {
+            if (it.marked) continue;
+            File f = fileFor(it);
+            if (f != null && f.isFile() && f.delete()) removed++;
+        }
+        bmpCache.evictAll();
+        saveIndex();
+        return removed;
+    }
+
+    Bitmap getCached(String key) {
+        return bmpCache.get(key);
+    }
+
+    Bitmap decodeThumb(FeedItem item, int targetW) {
+        String key = item.id + "@" + targetW;
+        Bitmap cached = bmpCache.get(key);
+        if (cached != null && !cached.isRecycled()) return cached;
+        File f = fileFor(item);
+        if (f == null || !f.isFile()) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            int sample = 1;
+            while (opts.outWidth / (sample * 2) >= Math.max(120, targetW)) sample *= 2;
+            opts.inJustDecodeBounds = false;
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            if (b != null) bmpCache.put(key, b);
+            return b;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    Bitmap decodeFull(FeedItem item) {
+        File f = fileFor(item);
+        if (f == null || !f.isFile()) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static boolean saveToGallery(Context ctx, FeedStore store, FeedItem item) {
+        File f = store.fileFor(item);
+        if (f == null || !f.isFile()) return false;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + ".webp");
+            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/webp");
+            cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
+            Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return false;
+            try (InputStream in = new FileInputStream(f); OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String readAll(File f) throws Exception {
+        try (FileInputStream in = new FileInputStream(f); ByteArrayOutputStream bo = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            return bo.toString("UTF-8");
+        }
+    }
+
+    static void writeAtomic(File target, byte[] data) throws Exception {
+        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(data);
+        }
+        if (!tmp.renameTo(target)) {
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(data);
+            }
+            tmp.delete();
+        }
+    }
+}

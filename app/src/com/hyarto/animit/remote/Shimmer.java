@@ -1,4 +1,4 @@
-package com.hyarto.animit;
+package com.hyarto.animit.remote;
 
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
