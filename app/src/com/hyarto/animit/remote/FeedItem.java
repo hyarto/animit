@@ -18,6 +18,8 @@ final class FeedItem {
     final String webpName;
     final String webpUrl;
     long webpBytes;
+    boolean pngAvailable;
+    String pngUrl;
     boolean marked;
     String archiveState;
     String hfRepo;
@@ -26,8 +28,8 @@ final class FeedItem {
 
     FeedItem(String id, long seq, long createdAtSec, String prompt, String attrsSummary,
              String aspectRatio, int width, int height, long seed, String model,
-             String webpName, String webpUrl, long webpBytes, boolean marked,
-             String archiveState, String hfRepo, String hfShard, String hfMember) {
+             String webpName, String webpUrl, long webpBytes, boolean pngAvailable, String pngUrl,
+             boolean marked, String archiveState, String hfRepo, String hfShard, String hfMember) {
         this.id = id;
         this.seq = seq;
         this.createdAtSec = createdAtSec;
@@ -41,6 +43,8 @@ final class FeedItem {
         this.webpName = webpName;
         this.webpUrl = webpUrl;
         this.webpBytes = webpBytes;
+        this.pngAvailable = pngAvailable;
+        this.pngUrl = pngUrl != null ? pngUrl : "";
         this.marked = marked;
         this.archiveState = archiveState != null ? archiveState : "pending";
         this.hfRepo = hfRepo != null ? hfRepo : "";
@@ -100,6 +104,8 @@ final class FeedItem {
                 o.optString("webp_name", ""),
                 o.optString("webp_url", ""),
                 o.optLong("webp_bytes", 0),
+                o.optBoolean("png_available", false),
+                o.optString("png_url", ""),
                 o.optBoolean("marked", false),
                 o.optString("archive_state", "pending"),
                 o.optString("hf_repo", ""),
@@ -124,6 +130,8 @@ final class FeedItem {
             o.put("webp_name", webpName);
             o.put("webp_url", webpUrl);
             o.put("webp_bytes", webpBytes);
+            o.put("png_available", pngAvailable);
+            o.put("png_url", pngUrl);
             o.put("marked", marked);
             o.put("archive_state", archiveState);
             o.put("hf_repo", hfRepo);

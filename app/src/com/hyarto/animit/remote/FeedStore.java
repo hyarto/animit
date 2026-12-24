@@ -34,9 +34,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 final class FeedStore {
     static final long MAX_CACHE_BYTES = 8L * 1024 * 1024 * 1024; // 8.0 GiB
+    static final long MAX_HQ_CACHE_BYTES = 256L * 1024 * 1024;   // 256 MiB HQ cache
 
     private final File rootDir;
     private final File webpDir;
+    private final File hqDir;
     private final File indexFile;
     private final File pendingMarksFile;
     private final File seenFile;
@@ -56,6 +58,8 @@ final class FeedStore {
         rootDir = ext != null ? ext : new File(ctx.getFilesDir(), "feed");
         webpDir = new File(rootDir, "webp");
         webpDir.mkdirs();
+        hqDir = new File(rootDir, "hq");
+        hqDir.mkdirs();
         indexFile = new File(rootDir, "index.json");
         pendingMarksFile = new File(rootDir, "pending_marks.json");
         seenFile = new File(rootDir, "seen_ids.json");
@@ -262,6 +266,8 @@ final class FeedStore {
             ex.hfRepo = incoming.hfRepo;
             ex.hfShard = incoming.hfShard;
             ex.hfMember = incoming.hfMember;
+            ex.pngAvailable = incoming.pngAvailable;
+            if (!incoming.pngUrl.isEmpty()) ex.pngUrl = incoming.pngUrl;
             if (incoming.webpBytes > 0) ex.webpBytes = incoming.webpBytes;
         }
     }
@@ -409,6 +415,68 @@ final class FeedStore {
         }
     }
 
+    File hqFileFor(FeedItem item) {
+        if (item == null || item.id == null || item.id.isEmpty()) return null;
+        File png = new File(hqDir, item.id + ".png");
+        if (png.isFile() && png.length() > 0) return png;
+        File webp = new File(hqDir, item.id + ".webp");
+        if (webp.isFile() && webp.length() > 0) return webp;
+        return null;
+    }
+
+    boolean hasHqFile(FeedItem item) {
+        return hqFileFor(item) != null;
+    }
+
+    File saveHqBytes(FeedItem item, byte[] data) {
+        if (item == null || item.id == null || data == null || data.length < 16) return null;
+        boolean isPng = (data[0] == (byte) 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47);
+        File dst = new File(hqDir, item.id + (isPng ? ".png" : ".webp"));
+        try {
+            writeAtomic(dst, data);
+            ioExec.execute(this::pruneHqCache);
+            return dst;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void pruneHqCache() {
+        try {
+            File[] files = hqDir.listFiles();
+            if (files == null || files.length == 0) return;
+            long total = 0;
+            ArrayList<File> list = new ArrayList<>();
+            for (File f : files) {
+                if (f.isFile()) {
+                    total += f.length();
+                    list.add(f);
+                }
+            }
+            if (total <= MAX_HQ_CACHE_BYTES) return;
+            Collections.sort(list, Comparator.comparingLong(File::lastModified));
+            for (File f : list) {
+                if (total <= MAX_HQ_CACHE_BYTES) break;
+                long len = f.length();
+                if (f.delete()) total -= len;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    Bitmap decodeHq(FeedItem item) {
+        File f = hqFileFor(item);
+        if (f == null || !f.isFile()) return null;
+        try {
+            f.setLastModified(System.currentTimeMillis());
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     Bitmap decodeFull(FeedItem item) {
         File f = fileFor(item);
         if (f == null || !f.isFile()) return null;
@@ -421,24 +489,30 @@ final class FeedStore {
         }
     }
 
-    static boolean saveToGallery(Context ctx, FeedStore store, FeedItem item) {
-        File f = store.fileFor(item);
-        if (f == null || !f.isFile()) return false;
+    static String saveToGallery(Context ctx, FeedStore store, FeedItem item) {
+        File hq = store.hqFileFor(item);
+        File f = (hq != null && hq.isFile()) ? hq : store.fileFor(item);
+        if (f == null || !f.isFile()) return null;
+        boolean isHq = (f == hq);
+        boolean isPng = f.getName().endsWith(".png");
+        String ext = isPng ? ".png" : ".webp";
+        String mime = isPng ? "image/png" : "image/webp";
+        String suffix = isHq ? "_hq" : "";
         try {
             ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + ".webp");
-            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/webp");
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + suffix + ext);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
             cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
             Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
-            if (uri == null) return false;
+            if (uri == null) return null;
             try (InputStream in = new FileInputStream(f); OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
-            return true;
+            return isHq ? (isPng ? "HQ PNG" : "HQ WebP") : "WebP";
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 

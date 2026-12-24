@@ -61,6 +61,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private SharedPreferences prefs;
     private FeedStore store;
     private SyncManager sync;
+    private HqFetcher hqFetcher;
 
     private List<FeedItem> displayItems = new ArrayList<>();
     private final HashSet<String> displayedIds = new HashSet<>();
@@ -76,8 +77,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private TextView statusTv, modeChip, orderChip, layoutBtn, clearSeenChip, emptyHint;
     private PulseDot statusDot;
     private LinearLayout settingsBody, viewerBox;
-    private AspectImageView viewerImg;
-    private TextView viewerCap, viewerMeta, viewerLike, viewerHf;
+    private ZoomImageView viewerImg;
+    private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
     private FeedItem viewerItem;
     private GradientBar cacheBar;
     private TextView cacheLabel, workerBtn;
@@ -106,6 +107,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
         store = new FeedStore(this);
         sync = new SyncManager(this, store, url, this);
+        hqFetcher = new HqFetcher(store);
 
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -142,13 +144,23 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     @Override protected void onDestroy() {
         super.onDestroy();
         sync.unregisterWifiCallback();
+        if (hqFetcher != null) hqFetcher.shutdown();
         decodePool.shutdownNow();
         store.shutdown();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewerLayer.getVisibility() == View.VISIBLE) {
-            if (viewerDrag(ev)) return true;
+            if (ev.getPointerCount() > 1 || (viewerImg != null && viewerImg.isZoomed())) {
+                if (dragActive) {
+                    viewerBox.setTranslationY(0f);
+                    viewerLayer.setAlpha(1f);
+                }
+                dragging = false;
+                dragActive = false;
+            } else if (viewerDrag(ev)) {
+                return true;
+            }
         } else if (settingsLayer.getVisibility() != View.VISIBLE) {
             pinch.onTouchEvent(ev);
         }
@@ -608,41 +620,73 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         }
         updateChipLabels();
         if (viewerItem != null && viewerItem.id.equals(it.id)) {
-            viewerLike.setText(next ? "♥ Marked" : "♡ Mark");
-            viewerLike.setBackground(ripple(next ? rounded(0xFFd63384, 20) : rounded(SURFACE2, 20), 20));
+            styleViewerLike(next);
         }
         if (onlyMarked && !next) rebuildDisplay();
         else adapter.notifyDataSetChanged();
     }
 
+    private void styleViewerLike(boolean marked) {
+        viewerLike.setText(marked ? "♥  Marked" : "♡  Mark");
+        Drawable bg = marked ? gradient(26, ACCENT, ACCENT2) : rounded(SURFACE2, 26);
+        viewerLike.setBackground(ripple(bg, 26));
+        viewerLike.setTextColor(Color.WHITE);
+    }
+
     // --------------------------------------------------------- Full-screen Viewer
     private void buildViewer() {
         viewerLayer = new FrameLayout(this);
-        viewerLayer.setBackgroundColor(0xEE07070b);
+        viewerLayer.setBackgroundColor(0xF207070b);
         viewerLayer.setVisibility(View.GONE);
         viewerLayer.setOnClickListener(v -> closeViewer());
 
         viewerBox = new LinearLayout(this);
         viewerBox.setOrientation(LinearLayout.VERTICAL);
-        viewerBox.setPadding(dp(16), dp(22), dp(16), dp(18));
+        viewerBox.setPadding(dp(14), dp(14), dp(14), dp(18));
         viewerBox.setGravity(Gravity.CENTER_HORIZONTAL);
         viewerBox.setOnClickListener(v -> {}); // keep open on card tap
 
-        viewerImg = new AspectImageView(this);
-        viewerImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        roundClip(viewerImg, 12);
-        viewerBox.addView(viewerImg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        // Top bar: quality badge on left, Save + Close on top-right
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(0, 0, 0, dp(10));
 
-        viewerMeta = tv("", 11.5f, MUTED);
-        viewerMeta.setPadding(0, dp(10), 0, dp(4));
+        viewerQuality = tv("本地 WebP", 11.5f, MUTED);
+        viewerQuality.setBackground(rounded(SURFACE, 14));
+        viewerQuality.setPadding(dp(10), dp(5), dp(10), dp(5));
+        topBar.addView(viewerQuality, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View spacer = new View(this);
+        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView saveBtn = pill("Save", SURFACE2, TEXT, () -> {
+            if (viewerItem != null) {
+                String kind = FeedStore.saveToGallery(this, store, viewerItem);
+                Toast.makeText(this, kind != null ? ("Saved " + kind + " to Pictures/AnimitRemote") : "Save failed", Toast.LENGTH_SHORT).show();
+            }
+        });
+        TextView closeBtn = pill("✕ Close", SURFACE2, TEXT, this::closeViewer);
+        addChip(topBar, saveBtn);
+        topBar.addView(closeBtn);
+        viewerBox.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Center: Pinch-to-zoom & pan ImageView
+        viewerImg = new ZoomImageView(this);
+        roundClip(viewerImg, 12);
+        viewerBox.addView(viewerImg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        viewerMeta = tv("", 11f, MUTED);
+        viewerMeta.setPadding(dp(2), dp(8), dp(2), dp(2));
         viewerBox.addView(viewerMeta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        viewerCap = tv("", 12.5f, TEXT);
-        viewerCap.setMaxLines(4);
+        viewerCap = tv("", 12f, TEXT);
+        viewerCap.setMaxLines(2);
+        viewerCap.setPadding(dp(2), 0, dp(2), 0);
         viewerBox.addView(viewerCap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        viewerHf = tv("", 11.5f, ACCENT2);
-        viewerHf.setPadding(0, dp(6), 0, dp(8));
+        viewerHf = tv("", 11f, ACCENT2);
+        viewerHf.setMaxLines(1);
+        viewerHf.setPadding(dp(2), dp(4), dp(2), dp(10));
         viewerHf.setOnClickListener(v -> {
             if (viewerItem != null && viewerItem.hasHfArchive()) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -652,22 +696,19 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         });
         viewerBox.addView(viewerHf, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER);
-        viewerLike = pill("♡ Mark", SURFACE2, Color.WHITE, () -> {
+        // Bottom: One large, thumb-friendly Mark button
+        viewerLike = tv("♡  Mark", 16f, Color.WHITE);
+        viewerLike.setTypeface(Typeface.DEFAULT_BOLD);
+        viewerLike.setGravity(Gravity.CENTER);
+        viewerLike.setPadding(dp(20), dp(14), dp(20), dp(14));
+        viewerLike.setOnClickListener(v -> {
             if (viewerItem != null) toggleMark(viewerItem, null);
         });
-        TextView saveBtn = pill("Save", SURFACE2, TEXT, () -> {
-            if (viewerItem != null) {
-                boolean ok = FeedStore.saveToGallery(this, store, viewerItem);
-                Toast.makeText(this, ok ? "Saved to Pictures/AnimitRemote" : "Save failed", Toast.LENGTH_SHORT).show();
-            }
-        });
-        TextView closeBtn = pill("Close", SURFACE2, MUTED, this::closeViewer);
-        addChip(actions, viewerLike);
-        addChip(actions, saveBtn);
-        actions.addView(closeBtn);
-        viewerBox.addView(actions);
+        pressable(viewerLike);
+        styleViewerLike(false);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        markLp.topMargin = dp(2);
+        viewerBox.addView(viewerLike, markLp);
 
         viewerLayer.addView(viewerBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         rootFrame.addView(viewerLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -675,39 +716,76 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private void openViewer(FeedItem it) {
         store.markSeen(it.id);
-        store.flushSeen();
+        store.flushSeenAsync();
         viewerItem = it;
-        viewerImg.setRatio(Math.min(2.0f, Math.max(0.5f, it.ratio())));
-        viewerImg.setImageDrawable(new Shimmer(SURFACE, SURFACE2, 0));
-        viewerMeta.setText("#" + it.seq + " · " + it.width + "×" + it.height + " (" + it.aspectRatio + ") · " + it.shortModel() + " · seed " + it.seed);
+        viewerImg.resetZoom();
+        viewerImg.setImageDrawable(tilePlaceholder);
+        viewerMeta.setText("#" + it.seq + " · " + it.width + "×" + it.height + " (" + it.aspectRatio + ") · " + it.shortModel() + " · seed " + it.seed + " · 双指/双击缩放");
         viewerCap.setText(it.attrsSummary.isEmpty() ? it.prompt : it.attrsSummary);
         if (it.hasHfArchive()) {
-            viewerHf.setText("HF Archive (tap to copy): " + it.hfPointer());
+            viewerHf.setText("HF: " + it.hfPointer());
             viewerHf.setVisibility(View.VISIBLE);
         } else {
-            viewerHf.setText("Archive status: " + it.archiveState);
+            viewerHf.setText("Archive: " + it.archiveState);
             viewerHf.setVisibility(View.VISIBLE);
         }
-        viewerLike.setText(it.marked ? "♥ Marked" : "♡ Mark");
-        viewerLike.setBackground(ripple(it.marked ? rounded(0xFFd63384, 20) : rounded(SURFACE2, 20), 20));
+        viewerQuality.setText(it.hasHfArchive() ? "HF 高清拉取中…" : (it.pngAvailable ? "原图拉取中…" : "本地 WebP"));
+        viewerQuality.setTextColor(MUTED);
+        styleViewerLike(it.marked);
         viewerBox.setTranslationY(0f);
         viewerLayer.setAlpha(0f);
         viewerLayer.setVisibility(View.VISIBLE);
         viewerLayer.animate().alpha(1f).setDuration(180).start();
 
+        // 1. Show local WebP immediately so viewer opens with 0ms latency
         if (store.hasLocalFile(it)) {
             decodePool.execute(() -> {
                 Bitmap full = store.decodeFull(it);
                 if (full != null) ui.post(() -> {
-                    if (viewerItem == it) viewerImg.setImageBitmap(full);
+                    if (viewerItem == it && !store.hasHqFile(it)) {
+                        viewerImg.setBitmapKeepZoom(full);
+                    }
                 });
             });
         }
+
+        // 2. Automatically fetch HQ original from HuggingFace (or LAN .16 PNG if unarchived)
+        hqFetcher.fetchAsync(it, sync.getServerUrl(), new HqFetcher.Callback() {
+            @Override public void onStatus(String itemId, String statusText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerQuality.setText(statusText);
+                        viewerQuality.setTextColor(0xFFffc14d);
+                    }
+                });
+            }
+
+            @Override public void onLoaded(String itemId, Bitmap bitmap, String badgeText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerImg.setBitmapKeepZoom(bitmap);
+                        viewerQuality.setText("✓ " + badgeText);
+                        viewerQuality.setTextColor(0xFF5be3a0);
+                    }
+                });
+            }
+
+            @Override public void onFailed(String itemId, String reasonText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerQuality.setText(reasonText);
+                        viewerQuality.setTextColor(MUTED);
+                    }
+                });
+            }
+        });
     }
 
     private void closeViewer() {
+        if (hqFetcher != null) hqFetcher.cancelAll();
         viewerLayer.animate().alpha(0f).setDuration(160).withEndAction(() -> {
             viewerLayer.setVisibility(View.GONE);
+            viewerImg.resetZoom();
             viewerItem = null;
         }).start();
     }
