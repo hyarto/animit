@@ -25,6 +25,22 @@ final class Haptics {
     private final boolean hasTick;
     private final boolean hasLowTick;
     private final boolean hasQuickFall;
+    private volatile int level = 1; // 0 = light, 1 = normal, 2 = strong
+    private volatile float strength = 1.0f;
+
+    void setLevel(int lvl) {
+        int c = Math.max(0, Math.min(2, lvl));
+        this.level = c;
+        this.strength = (c == 0) ? 0.62f : (c == 2 ? 1.32f : 1.0f);
+    }
+
+    int getLevel() {
+        return level;
+    }
+
+    private float sc(float base) {
+        return Math.max(0.08f, Math.min(1.0f, base * strength));
+    }
 
     Haptics(Context ctx) {
         Vibrator v = null;
@@ -63,8 +79,8 @@ final class Haptics {
     void openDetail(View fallbackView) {
         if (vibrator != null && Build.VERSION.SDK_INT >= 30 && hasClick && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.40f, 0)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.78f, 12)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.40f), 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, sc(0.78f), 12)
                     .compose();
             play(eff);
             return;
@@ -81,16 +97,14 @@ final class Haptics {
         if (vibrator != null && Build.VERSION.SDK_INT >= 30 && hasClick && hasTick) {
             VibrationEffect.Composition comp = VibrationEffect.startComposition();
             if (markedOn) {
-                // Firm tactile switch snap-in + subtle lock settle
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.88f, 0);
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.45f, 24);
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, sc(0.88f), 0);
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.45f), 24);
             } else {
-                // Lighter dry switch release
-                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.52f, 0);
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.52f), 0);
                 int second = hasLowTick
                         ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK
                         : VibrationEffect.Composition.PRIMITIVE_TICK;
-                comp.addPrimitive(second, 0.30f, 16);
+                comp.addPrimitive(second, sc(0.30f), 16);
             }
             play(comp.compose());
             return;
@@ -108,7 +122,7 @@ final class Haptics {
         if (vibrator == null) return;
         float p = Math.max(0f, Math.min(1f, progress01));
         if (Build.VERSION.SDK_INT >= 31 && hasLowTick) {
-            float amp = 0.14f + 0.12f * (1f - p * 0.4f);
+            float amp = sc(0.14f + 0.12f * (1f - p * 0.4f));
             VibrationEffect eff = VibrationEffect.startComposition()
                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, amp, 0)
                     .compose();
@@ -116,7 +130,7 @@ final class Haptics {
             return;
         }
         if (Build.VERSION.SDK_INT >= 30 && hasTick) {
-            float amp = 0.15f + 0.08f * (1f - p * 0.4f);
+            float amp = sc(0.15f + 0.08f * (1f - p * 0.4f));
             VibrationEffect eff = VibrationEffect.startComposition()
                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, amp, 0)
                     .compose();
@@ -124,7 +138,7 @@ final class Haptics {
             return;
         }
         if (vibrator.hasAmplitudeControl()) {
-            play(VibrationEffect.createOneShot(6, 28));
+            play(VibrationEffect.createOneShot(6, Math.max(15, Math.min(255, Math.round(28 * strength)))));
         }
     }
 
@@ -133,9 +147,28 @@ final class Haptics {
         if (vibrator == null) return;
         if (Build.VERSION.SDK_INT >= 30 && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.50f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.50f), 0)
                     .compose();
             play(eff);
+            return;
+        }
+        play(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
+    }
+
+    /** Crisp card-turn haptic when swiping left/right to next/prev photo in viewer. */
+    void pageFlip() {
+        if (vibrator == null) return;
+        if (Build.VERSION.SDK_INT >= 31 && hasTick && hasLowTick) {
+            VibrationEffect eff = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.38f), 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, sc(0.22f), 10)
+                    .compose();
+            play(eff);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 30 && hasTick) {
+            play(VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.36f), 0).compose());
             return;
         }
         play(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
@@ -146,24 +179,24 @@ final class Haptics {
         if (vibrator == null) return;
         if (Build.VERSION.SDK_INT >= 31 && hasLowTick && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.36f, 0)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.28f, 11)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.15f, 13)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, sc(0.36f), 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.28f), 11)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, sc(0.15f), 13)
                     .compose();
             play(eff);
             return;
         }
         if (Build.VERSION.SDK_INT >= 30 && hasQuickFall) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.45f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, sc(0.45f), 0)
                     .compose();
             play(eff);
             return;
         }
         if (Build.VERSION.SDK_INT >= 30 && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.34f, 0)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.18f, 14)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.34f), 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.18f), 14)
                     .compose();
             play(eff);
             return;
@@ -176,22 +209,36 @@ final class Haptics {
         if (vibrator == null) return;
         if (Build.VERSION.SDK_INT >= 31 && hasLowTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.28f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, sc(0.28f), 0)
                     .compose();
             play(eff);
         } else if (Build.VERSION.SDK_INT >= 30 && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.25f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.25f), 0)
                     .compose();
             play(eff);
         }
+    }
+
+    /** Warm double confirmation pulse (e.g. batch HQ export completed). */
+    void confirmDone() {
+        if (vibrator == null) return;
+        if (Build.VERSION.SDK_INT >= 30 && hasClick && hasTick) {
+            VibrationEffect eff = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.42f), 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, sc(0.75f), 55)
+                    .compose();
+            play(eff);
+            return;
+        }
+        play(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK));
     }
 
     /** Light crisp UI tick for chips, zoom double-tap, Save, Close. */
     void tick(View fallbackView) {
         if (vibrator != null && Build.VERSION.SDK_INT >= 30 && hasTick) {
             VibrationEffect eff = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.34f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, sc(0.34f), 0)
                     .compose();
             play(eff);
             return;

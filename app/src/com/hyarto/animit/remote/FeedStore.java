@@ -42,11 +42,14 @@ final class FeedStore {
     private final File indexFile;
     private final File pendingMarksFile;
     private final File seenFile;
+    private final File exportedFile;
+    private final File shardOffsetsFile;
 
     private final HashMap<String, FeedItem> byId = new HashMap<>();
     private final ArrayList<FeedItem> allItems = new ArrayList<>();
     private final HashMap<String, Boolean> pendingMarks = new HashMap<>();
     private final Set<String> seenIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> exportedIds = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean seenDirty = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, Long> localFileSizes = new ConcurrentHashMap<>();
     private final AtomicLong localBytesTotal = new AtomicLong(0L);
@@ -63,6 +66,8 @@ final class FeedStore {
         indexFile = new File(rootDir, "index.json");
         pendingMarksFile = new File(rootDir, "pending_marks.json");
         seenFile = new File(rootDir, "seen_ids.json");
+        exportedFile = new File(rootDir, "exported_ids.json");
+        shardOffsetsFile = new File(rootDir, "shard_offsets.json");
 
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(24 * 1024, maxKb / 4);
@@ -153,6 +158,16 @@ final class FeedStore {
                 for (int i = 0; i < sarr.length(); i++) {
                     String sid = sarr.optString(i, "");
                     if (!sid.isEmpty()) seenIds.add(sid);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (exportedFile.isFile()) {
+                JSONArray earr = new JSONArray(readAll(exportedFile));
+                for (int i = 0; i < earr.length(); i++) {
+                    String eid = earr.optString(i, "");
+                    if (!eid.isEmpty()) exportedIds.add(eid);
                 }
             }
         } catch (Exception ignored) {
@@ -252,6 +267,97 @@ final class FeedStore {
         }
     }
 
+    boolean isExported(String id) {
+        return id != null && exportedIds.contains(id);
+    }
+
+    void markExported(String id) {
+        if (id == null || id.isEmpty()) return;
+        if (exportedIds.add(id)) {
+            final ArrayList<String> snap = new ArrayList<>(exportedIds);
+            try {
+                ioExec.execute(() -> {
+                    try {
+                        JSONArray arr = new JSONArray();
+                        for (String s : snap) arr.put(s);
+                        writeAtomic(exportedFile, arr.toString().getBytes("UTF-8"));
+                    } catch (Exception ignored) {
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    synchronized List<FeedItem> listUnexportedMarked() {
+        ArrayList<FeedItem> out = new ArrayList<>();
+        for (FeedItem it : allItems) {
+            if (it.marked && !exportedIds.contains(it.id) && (hasLocalFile(it) || it.hasHfArchive())) {
+                out.add(it);
+            }
+        }
+        Collections.sort(out, Comparator.comparingLong(a -> a.seq));
+        return out;
+    }
+
+    Map<String, Map<String, long[]>> loadShardOffsets() {
+        Map<String, Map<String, long[]>> out = new HashMap<>();
+        try {
+            if (!shardOffsetsFile.isFile()) return out;
+            JSONObject root = new JSONObject(readAll(shardOffsetsFile));
+            Iterator<String> sk = root.keys();
+            while (sk.hasNext()) {
+                String shard = sk.next();
+                JSONObject members = root.optJSONObject(shard);
+                if (members == null) continue;
+                Map<String, long[]> map = new HashMap<>();
+                Iterator<String> mk = members.keys();
+                while (mk.hasNext()) {
+                    String m = mk.next();
+                    JSONArray a = members.optJSONArray(m);
+                    if (a != null && a.length() >= 2) {
+                        map.put(m, new long[]{a.optLong(0, 0L), a.optLong(1, 0L)});
+                    }
+                }
+                if (!map.isEmpty()) out.put(shard, map);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    void saveShardOffsetsAsync(Map<String, Map<String, long[]>> snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) return;
+        try {
+            ioExec.execute(() -> {
+                try {
+                    JSONObject root = new JSONObject();
+                    for (Map.Entry<String, Map<String, long[]>> e : snapshot.entrySet()) {
+                        JSONObject mObj = new JSONObject();
+                        for (Map.Entry<String, long[]> me : e.getValue().entrySet()) {
+                            JSONArray pair = new JSONArray();
+                            pair.put(me.getValue()[0]);
+                            pair.put(me.getValue()[1]);
+                            mObj.put(me.getKey(), pair);
+                        }
+                        root.put(e.getKey(), mObj);
+                    }
+                    writeAtomic(shardOffsetsFile, root.toString().getBytes("UTF-8"));
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    synchronized long maxKnownSeq() {
+        long mx = 0L;
+        for (FeedItem it : allItems) {
+            if (it.seq > mx) mx = it.seq;
+        }
+        return mx;
+    }
+
     synchronized void upsert(FeedItem incoming) {
         FeedItem ex = byId.get(incoming.id);
         if (ex == null) {
@@ -263,12 +369,15 @@ final class FeedStore {
                 ex.marked = incoming.marked;
             }
             ex.archiveState = incoming.archiveState;
-            ex.hfRepo = incoming.hfRepo;
-            ex.hfShard = incoming.hfShard;
-            ex.hfMember = incoming.hfMember;
+            if (!incoming.hfRepo.isEmpty()) ex.hfRepo = incoming.hfRepo;
+            if (!incoming.hfShard.isEmpty()) ex.hfShard = incoming.hfShard;
+            if (!incoming.hfMember.isEmpty()) ex.hfMember = incoming.hfMember;
             ex.pngAvailable = incoming.pngAvailable;
             if (!incoming.pngUrl.isEmpty()) ex.pngUrl = incoming.pngUrl;
             if (incoming.webpBytes > 0) ex.webpBytes = incoming.webpBytes;
+            if (incoming.keepScore >= 0f) ex.keepScore = incoming.keepScore;
+            if (!incoming.criticGrade.isEmpty()) ex.criticGrade = incoming.criticGrade;
+            ex.criticRejected = incoming.criticRejected;
         }
     }
 
@@ -297,13 +406,15 @@ final class FeedStore {
         return new HashMap<>(pendingMarks);
     }
 
-    synchronized List<FeedItem> listFeed(boolean onlyMarked, boolean shuffled, long shuffleSeed) {
+    synchronized List<FeedItem> listFeed(boolean onlyMarked, boolean onlyKeepers, boolean shuffled, long shuffleSeed) {
         ArrayList<FeedItem> out = new ArrayList<>();
         for (FeedItem it : allItems) {
             if (onlyMarked) {
                 if (it.marked && (hasLocalFile(it) || it.hasHfArchive())) out.add(it);
             } else {
-                if (hasLocalFile(it) && !seenIds.contains(it.id)) out.add(it);
+                if (!hasLocalFile(it) || seenIds.contains(it.id)) continue;
+                if (onlyKeepers && !it.isKeeper()) continue;
+                out.add(it);
             }
         }
         if (onlyMarked) {
@@ -317,10 +428,11 @@ final class FeedStore {
         return out;
     }
 
-    synchronized List<FeedItem> listNewUnseenTail(Set<String> alreadyDisplayedIds) {
+    synchronized List<FeedItem> listNewUnseenTail(Set<String> alreadyDisplayedIds, boolean onlyKeepers) {
         ArrayList<FeedItem> out = new ArrayList<>();
         for (FeedItem it : allItems) {
             if (hasLocalFile(it) && !seenIds.contains(it.id)
+                    && (!onlyKeepers || it.isKeeper())
                     && (alreadyDisplayedIds == null || !alreadyDisplayedIds.contains(it.id))) {
                 out.add(it);
             }

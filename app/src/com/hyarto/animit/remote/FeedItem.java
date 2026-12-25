@@ -25,11 +25,15 @@ final class FeedItem {
     String hfRepo;
     String hfShard;
     String hfMember;
+    float keepScore;
+    String criticGrade;
+    boolean criticRejected;
 
     FeedItem(String id, long seq, long createdAtSec, String prompt, String attrsSummary,
              String aspectRatio, int width, int height, long seed, String model,
              String webpName, String webpUrl, long webpBytes, boolean pngAvailable, String pngUrl,
-             boolean marked, String archiveState, String hfRepo, String hfShard, String hfMember) {
+             boolean marked, String archiveState, String hfRepo, String hfShard, String hfMember,
+             float keepScore, String criticGrade, boolean criticRejected) {
         this.id = id;
         this.seq = seq;
         this.createdAtSec = createdAtSec;
@@ -50,6 +54,13 @@ final class FeedItem {
         this.hfRepo = hfRepo != null ? hfRepo : "";
         this.hfShard = hfShard != null ? hfShard : "";
         this.hfMember = hfMember != null ? hfMember : "";
+        this.keepScore = keepScore;
+        this.criticGrade = criticGrade != null ? criticGrade : "";
+        this.criticRejected = criticRejected;
+    }
+
+    boolean isKeeper() {
+        return "keeper".equalsIgnoreCase(criticGrade) || (keepScore >= 0.50f && !criticRejected);
     }
 
     float ratio() {
@@ -90,6 +101,17 @@ final class FeedItem {
                 attrsSum = sb.toString();
             }
         }
+        float keepScore = (float) o.optDouble("keep_score", -1.0);
+        String criticGrade = o.optString("critic_grade", "");
+        boolean criticRejected = o.optBoolean("critic_rejected", false);
+        JSONObject cr = o.optJSONObject("critic");
+        if (cr != null) {
+            if (cr.has("keep_score") && !cr.isNull("keep_score")) {
+                keepScore = (float) cr.optDouble("keep_score", -1.0);
+            }
+            String g = cr.optString("grade", "");
+            if (!g.isEmpty()) criticGrade = g;
+        }
         return new FeedItem(
                 o.optString("id"),
                 o.optLong("seq"),
@@ -110,7 +132,10 @@ final class FeedItem {
                 o.optString("archive_state", "pending"),
                 o.optString("hf_repo", ""),
                 o.optString("hf_shard", ""),
-                o.optString("hf_member", "")
+                o.optString("hf_member", ""),
+                keepScore,
+                criticGrade,
+                criticRejected
         );
     }
 
@@ -137,6 +162,9 @@ final class FeedItem {
             o.put("hf_repo", hfRepo);
             o.put("hf_shard", hfShard);
             o.put("hf_member", hfMember);
+            o.put("keep_score", keepScore);
+            o.put("critic_grade", criticGrade);
+            o.put("critic_rejected", criticRejected);
         } catch (Exception ignored) {
         }
         return o;

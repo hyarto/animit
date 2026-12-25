@@ -10,10 +10,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -69,11 +72,21 @@ final class HqFetcher {
 
     private final FeedStore store;
     private final ExecutorService pool = Executors.newFixedThreadPool(2);
+    private final ExecutorService prefetchPool = Executors.newSingleThreadExecutor();
     private final ConcurrentHashMap<String, ShardMeta> shardCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, long[]>> persistedOffsets = new ConcurrentHashMap<>();
+    private final AtomicBoolean offsetsDirty = new AtomicBoolean(false);
+    private volatile long lastOffsetsSaveMs = 0L;
     private volatile String activeItemId = "";
 
     HqFetcher(FeedStore store) {
         this.store = store;
+        if (store != null) {
+            Map<String, Map<String, long[]>> loaded = store.loadShardOffsets();
+            for (Map.Entry<String, Map<String, long[]>> e : loaded.entrySet()) {
+                persistedOffsets.put(e.getKey(), new ConcurrentHashMap<>(e.getValue()));
+            }
+        }
     }
 
     void cancelAll() {
@@ -82,7 +95,74 @@ final class HqFetcher {
 
     void shutdown() {
         activeItemId = "";
+        flushOffsetsIfDirty(true);
         pool.shutdownNow();
+        prefetchPool.shutdownNow();
+    }
+
+    private void recordOffset(String shardKey, String member, long dataOff, long size) {
+        ConcurrentHashMap<String, long[]> map = persistedOffsets.get(shardKey);
+        if (map == null) {
+            map = new ConcurrentHashMap<>();
+            ConcurrentHashMap<String, long[]> prev = persistedOffsets.putIfAbsent(shardKey, map);
+            if (prev != null) map = prev;
+        }
+        if (map.putIfAbsent(member, new long[]{dataOff, size}) == null) {
+            offsetsDirty.set(true);
+        }
+    }
+
+    private void flushOffsetsIfDirty(boolean force) {
+        if (store == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastOffsetsSaveMs) < 4000L) return;
+        if (!offsetsDirty.compareAndSet(true, false)) return;
+        lastOffsetsSaveMs = now;
+        Map<String, Map<String, long[]>> snap = new HashMap<>();
+        for (Map.Entry<String, ConcurrentHashMap<String, long[]>> e : persistedOffsets.entrySet()) {
+            snap.put(e.getKey(), new HashMap<>(e.getValue()));
+        }
+        store.saveShardOffsetsAsync(snap);
+    }
+
+    /** Background low-priority preload of the next photo's HQ file into hq/ cache. */
+    void prefetchAsync(FeedItem nextItem, String lanServerUrl) {
+        if (nextItem == null || store == null || store.hasHqFile(nextItem)) return;
+        prefetchPool.execute(() -> {
+            try {
+                if (store.hasHqFile(nextItem)) return;
+                ensureHqSync(nextItem, lanServerUrl);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    /** Synchronous fetch-and-cache of HQ bytes (used by prefetch & batch Marked HQ export). */
+    boolean ensureHqSync(FeedItem it, String lanServerUrl) {
+        if (it == null || store == null) return false;
+        if (store.hasHqFile(it)) return true;
+        if (it.hasHfArchive()) {
+            try {
+                byte[] raw = fetchFromHfTar(it, false);
+                if (raw != null && raw.length > 64) {
+                    store.saveHqBytes(it, raw);
+                    flushOffsetsIfDirty(false);
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (it.pngAvailable && it.pngUrl != null && !it.pngUrl.isEmpty() && lanServerUrl != null && !lanServerUrl.isEmpty()) {
+            try {
+                byte[] raw = getBytes(lanServerUrl + it.pngUrl, null, 12000);
+                if (raw != null && raw.length > 64) {
+                    store.saveHqBytes(it, raw);
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     void fetchAsync(FeedItem it, String lanServerUrl, Callback cb) {
@@ -108,7 +188,8 @@ final class HqFetcher {
             if (it.hasHfArchive()) {
                 cb.onStatus(id, "HF 高清拉取中…");
                 try {
-                    byte[] raw = fetchFromHfTar(it);
+                    byte[] raw = fetchFromHfTar(it, true);
+                    flushOffsetsIfDirty(false);
                     if (!id.equals(activeItemId)) return;
                     if (raw != null && raw.length > 64) {
                         Bitmap bmp = decodeBytes(raw);
@@ -153,23 +234,25 @@ final class HqFetcher {
         });
     }
 
-    private byte[] fetchFromHfTar(FeedItem it) throws Exception {
+    private byte[] fetchFromHfTar(FeedItem it, boolean checkActive) throws Exception {
         String key = it.hfRepo + "/" + it.hfShard;
         ShardMeta meta = shardCache.get(key);
         if (meta == null || (System.currentTimeMillis() - meta.resolvedAt) > CDN_TTL_MS) {
             String[] bases = new String[]{"https://huggingface.co", "https://hf-mirror.com"};
             for (String base : bases) {
                 try {
-                    meta = resolveShard(base + "/datasets/" + it.hfRepo + "/resolve/main/" + it.hfShard);
+                    meta = resolveShard(key, base + "/datasets/" + it.hfRepo + "/resolve/main/" + it.hfShard);
                     if (meta != null) break;
                 } catch (Exception ignored) {
                 }
             }
             if (meta == null) return null;
+            ConcurrentHashMap<String, long[]> saved = persistedOffsets.get(key);
+            if (saved != null) meta.offsets.putAll(saved);
             shardCache.put(key, meta);
         }
 
-        // Fast path: offset already memoized from a previous probe on the same shard!
+        // Fast path: offset already memoized (from RAM or persisted shard_offsets.json)!
         long[] known = meta.offsets.get(it.hfMember);
         if (known != null) {
             return fetchRange(meta.cdnUrl, known[0], known[1], 25000);
@@ -185,7 +268,7 @@ final class HqFetcher {
         int baseProbe = isPng ? (1024 * 1024) : (384 * 1024);
 
         for (int iter = 0; iter < 8; iter++) {
-            if (!it.id.equals(activeItemId)) return null;
+            if (checkActive && !it.id.equals(activeItemId)) return null;
             if (hi - lo <= 0) break;
 
             double frac;
@@ -204,13 +287,13 @@ final class HqFetcher {
             int curProbe = baseProbe;
 
             while (found.isEmpty() && curProbe <= 3 * 1024 * 1024) {
-                if (!it.id.equals(activeItemId)) return null;
+                if (checkActive && !it.id.equals(activeItemId)) return null;
                 bufStart = Math.max(0L, (est / 512L) * 512L);
                 long pLen = Math.min((long) curProbe, meta.totalSize - bufStart);
                 if (pLen < 512L) break;
                 buf = fetchRange(meta.cdnUrl, bufStart, pLen, 25000);
                 if (buf == null || buf.length < 512) break;
-                found = scanHeaders(buf, bufStart, meta);
+                found = scanHeaders(key, buf, bufStart, meta);
                 if (found.isEmpty()) {
                     curProbe *= 2;
                     est = Math.max(0L, est - curProbe / 2L);
@@ -231,7 +314,6 @@ final class HqFetcher {
                 if (!e.isPax() && e.seq >= 0) real.add(e);
             }
             if (real.isEmpty()) {
-                // Only PAX header seen; advance past it
                 TarEntry last = found.get(found.size() - 1);
                 lo = last.nextHdrOff();
                 continue;
@@ -243,14 +325,12 @@ final class HqFetcher {
             if (targetSeq <= first.seq) {
                 hi = first.hdrOff;
                 hiSeq = first.seq;
-                // If targetSeq == first.seq (landed on .txt/.json right after the image) or very close before first,
-                // pull a single window ENDING at first.hdrOff!
                 if (first.seq - targetSeq <= 4 && first.hdrOff > 0) {
                     long winLen = isPng ? (3072L * 1024L) : (1024L * 1024L);
                     long wStart = Math.max(0L, ((first.hdrOff - winLen) / 512L) * 512L);
                     byte[] wBuf = fetchRange(meta.cdnUrl, wStart, first.hdrOff - wStart, 25000);
                     if (wBuf != null) {
-                        for (TarEntry e : scanHeaders(wBuf, wStart, meta)) {
+                        for (TarEntry e : scanHeaders(key, wBuf, wStart, meta)) {
                             if (e.name.equals(it.hfMember)) {
                                 return extractOrFetch(meta.cdnUrl, wBuf, wStart, e.dataOff(), e.size);
                             }
@@ -261,12 +341,11 @@ final class HqFetcher {
             } else if (targetSeq > last.seq) {
                 lo = last.nextHdrOff();
                 loSeq = last.seq;
-                // If very close after last, pull a single window starting at lo
                 if (targetSeq - last.seq <= 5 && lo < meta.totalSize) {
                     long winLen = Math.min(isPng ? (3072L * 1024L) : (1024L * 1024L), meta.totalSize - lo);
                     byte[] wBuf = fetchRange(meta.cdnUrl, lo, winLen, 25000);
                     if (wBuf != null) {
-                        for (TarEntry e : scanHeaders(wBuf, lo, meta)) {
+                        for (TarEntry e : scanHeaders(key, wBuf, lo, meta)) {
                             if (e.name.equals(it.hfMember)) {
                                 return extractOrFetch(meta.cdnUrl, wBuf, lo, e.dataOff(), e.size);
                             }
@@ -275,7 +354,6 @@ final class HqFetcher {
                     break;
                 }
             } else {
-                // first.seq < targetSeq <= last.seq; scan from the last entry strictly < targetSeq
                 TarEntry prev = first;
                 for (TarEntry e : real) {
                     if (e.seq < targetSeq) prev = e;
@@ -285,7 +363,7 @@ final class HqFetcher {
                 if (winLen >= 512L) {
                     byte[] wBuf = fetchRange(meta.cdnUrl, wStart, winLen, 25000);
                     if (wBuf != null) {
-                        for (TarEntry e : scanHeaders(wBuf, wStart, meta)) {
+                        for (TarEntry e : scanHeaders(key, wBuf, wStart, meta)) {
                             if (e.name.equals(it.hfMember)) {
                                 return extractOrFetch(meta.cdnUrl, wBuf, wStart, e.dataOff(), e.size);
                             }
@@ -309,14 +387,14 @@ final class HqFetcher {
         return fetchRange(cdnUrl, dataOff, size, 30000);
     }
 
-    private ShardMeta resolveShard(String startUrl) throws Exception {
+    private ShardMeta resolveShard(String shardKey, String startUrl) throws Exception {
         String curUrl = startUrl;
         for (int hops = 0; hops < 6; hops++) {
             HttpURLConnection conn = (HttpURLConnection) new URL(curUrl).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(15000);
-            conn.setRequestProperty("User-Agent", "animit-remote/1.2");
+            conn.setRequestProperty("User-Agent", "animit-remote/1.4");
             conn.setRequestProperty("Range", "bytes=0-2047");
             try {
                 int code = conn.getResponseCode();
@@ -336,7 +414,7 @@ final class HqFetcher {
                 if (total <= 0) return null;
                 byte[] head = readStreamBytes(conn.getInputStream());
                 ShardMeta meta = new ShardMeta(curUrl, total);
-                scanHeaders(head, 0L, meta);
+                scanHeaders(shardKey, head, 0L, meta);
                 return meta;
             } finally {
                 conn.disconnect();
@@ -378,7 +456,7 @@ final class HqFetcher {
         return null;
     }
 
-    private static List<TarEntry> scanHeaders(byte[] buf, long bufStart, ShardMeta meta) {
+    private List<TarEntry> scanHeaders(String shardKey, byte[] buf, long bufStart, ShardMeta meta) {
         List<TarEntry> out = new ArrayList<>();
         int off = 0;
         while (off + 512 <= buf.length) {
@@ -387,6 +465,7 @@ final class HqFetcher {
                 out.add(e);
                 if (!e.isPax() && e.size > 0 && !e.name.isEmpty()) {
                     meta.offsets.put(e.name, new long[]{e.dataOff(), e.size});
+                    recordOffset(shardKey, e.name, e.dataOff(), e.size);
                 }
                 long skip = 512L + ((e.size + 511L) / 512L) * 512L;
                 if (skip >= 512L && skip < Integer.MAX_VALUE) {

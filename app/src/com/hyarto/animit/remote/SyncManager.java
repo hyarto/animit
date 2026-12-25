@@ -119,6 +119,41 @@ final class SyncManager {
         });
     }
 
+    interface PrefCallback {
+        void onResult(boolean ok, boolean enabled, String summary);
+    }
+
+    private volatile long lastBackfillMs = 0L;
+
+    void fetchPreferenceAsync(PrefCallback cb) {
+        if (serverUrl.isEmpty() || cb == null) return;
+        syncExec.execute(() -> {
+            try {
+                JSONObject cfg = getJson(serverUrl + "/api/config", 4000);
+                JSONObject pr = cfg.optJSONObject("preference");
+                boolean en = pr != null && pr.optBoolean("enabled", false);
+                cb.onResult(true, en, en ? "80% 偏好 + 20% 探索" : "均匀随机 (默认)");
+            } catch (Exception e) {
+                cb.onResult(false, false, "未连接");
+            }
+        });
+    }
+
+    void setPreferenceEnabledAsync(boolean enabled, PrefCallback cb) {
+        if (serverUrl.isEmpty()) return;
+        syncExec.execute(() -> {
+            try {
+                JSONObject body = new JSONObject().put("preference", new JSONObject().put("enabled", enabled));
+                JSONObject resp = putJson(serverUrl + "/api/config", body, 5000);
+                JSONObject pr = resp.optJSONObject("preference");
+                boolean en = pr != null ? pr.optBoolean("enabled", enabled) : enabled;
+                if (cb != null) cb.onResult(true, en, en ? "80% 偏好 + 20% 探索" : "均匀随机 (默认)");
+            } catch (Exception e) {
+                if (cb != null) cb.onResult(false, !enabled, "设置失败: " + e.getMessage());
+            }
+        });
+    }
+
     void syncNow(boolean manual) {
         if (serverUrl.isEmpty()) return;
         if (!syncing.compareAndSet(false, true)) return;
@@ -138,28 +173,50 @@ final class SyncManager {
                     }
                 }
 
-                // 2. Fetch latest manifest
-                JSONObject mf = getJson(serverUrl + "/api/feed/manifest?after_seq=0&limit=10000&order=desc", 10000);
-                JSONArray items = mf.optJSONArray("items");
-                if (items == null) items = new JSONArray();
+                // 2. Incremental manifest fetch (after_seq) + periodic metadata backfill for hf_shard/critic
+                long localMaxSeq = store.maxKnownSeq();
+                long nowMs = System.currentTimeMillis();
+                boolean doBackfill = manual || localMaxSeq == 0L || (nowMs - lastBackfillMs > 600_000L);
+                ArrayList<FeedItem> merged = new ArrayList<>();
+
+                if (localMaxSeq > 0L) {
+                    // Ultra-fast incremental tail pull (<50ms)
+                    JSONObject inc = getJson(serverUrl + "/api/feed/manifest?after_seq=" + localMaxSeq + "&limit=1500&order=asc&all_grades=1", 10000);
+                    JSONArray incArr = inc.optJSONArray("items");
+                    if (incArr != null) {
+                        for (int i = 0; i < incArr.length(); i++) {
+                            merged.add(FeedItem.fromJson(incArr.getJSONObject(i)));
+                        }
+                    }
+                }
+                if (doBackfill) {
+                    long sinceSeq = localMaxSeq > 2000L ? (localMaxSeq - 2000L) : 0L;
+                    int lim = localMaxSeq == 0L ? 5000 : 2000;
+                    JSONObject mf = getJson(serverUrl + "/api/feed/manifest?after_seq=" + sinceSeq + "&limit=" + lim + "&order=desc&all_grades=1", 12000);
+                    JSONArray items = mf.optJSONArray("items");
+                    if (items != null) {
+                        for (int i = 0; i < items.length(); i++) {
+                            merged.add(FeedItem.fromJson(items.getJSONObject(i)));
+                        }
+                    }
+                    lastBackfillMs = nowMs;
+                }
 
                 ArrayList<FeedItem> toDownload = new ArrayList<>();
+                java.util.HashSet<String> dlIds = new java.util.HashSet<>();
                 long budgetBytes = 0;
-                for (int i = 0; i < items.length(); i++) {
-                    FeedItem it = FeedItem.fromJson(items.getJSONObject(i));
+                for (FeedItem it : merged) {
                     store.upsert(it);
                     if (it.webpName.isEmpty() || it.webpUrl.isEmpty()) continue;
-                    // Skip re-downloading already-seen unmarked items
                     if (store.isSeen(it.id) && !it.marked) continue;
-                    // Only pull newest items that fit inside 8 GiB rolling cache
                     if (budgetBytes + it.webpBytes > FeedStore.MAX_CACHE_BYTES && !it.marked) continue;
                     budgetBytes += it.webpBytes;
-                    if (!store.hasLocalFile(it)) {
+                    if (!store.hasLocalFile(it) && dlIds.add(it.id)) {
                         toDownload.add(it);
                     }
                 }
-                // Reverse so oldest unseen items download first and appear at the top
-                Collections.reverse(toDownload);
+                // Sort oldest-unseen-first so earliest new items appear at the top immediately
+                Collections.sort(toDownload, java.util.Comparator.comparingLong(a -> a.seq));
                 store.finalizeSortAndSave();
                 if (listener != null) listener.onDataUpdated();
 
@@ -243,10 +300,18 @@ final class SyncManager {
     }
 
     private static JSONObject postJson(String url, JSONObject body, int timeoutMs) throws Exception {
+        return sendJson("POST", url, body, timeoutMs);
+    }
+
+    private static JSONObject putJson(String url, JSONObject body, int timeoutMs) throws Exception {
+        return sendJson("PUT", url, body, timeoutMs);
+    }
+
+    private static JSONObject sendJson(String method, String url, JSONObject body, int timeoutMs) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);
-        conn.setRequestMethod("POST");
+        conn.setRequestMethod(method);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");
         try {

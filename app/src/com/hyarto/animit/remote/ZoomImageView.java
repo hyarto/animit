@@ -41,8 +41,10 @@ final class ZoomImageView extends ImageView {
     private ValueAnimator zoomAnim;
     private int lastFlingX, lastFlingY;
     private Runnable onZoomHaptic;
+    private Runnable onSingleTap;
 
     void setOnZoomHaptic(Runnable r) { this.onZoomHaptic = r; }
+    void setOnSingleTap(Runnable r) { this.onSingleTap = r; }
 
     private final Runnable flingTick = new Runnable() {
         @Override public void run() {
@@ -80,6 +82,14 @@ final class ZoomImageView extends ImageView {
         });
 
         gestureDetector = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (onSingleTap != null) {
+                    onSingleTap.run();
+                    return true;
+                }
+                return false;
+            }
+
             @Override public boolean onDoubleTap(MotionEvent e) {
                 float target = userScale > 1.35f ? MIN_SCALE : DOUBLE_TAP_SCALE;
                 if (onZoomHaptic != null) onZoomHaptic.run();

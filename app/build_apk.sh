@@ -13,7 +13,7 @@ mkdir -p build/apk build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 6 --version-name 1.3.1 \
+  --version-code 7 --version-name 1.4.0 \
   -o build/base.apk
 
 javac --release 11 -Xlint:-options -cp "$AJ" -d build/classes $(find src -name '*.java')

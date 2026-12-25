@@ -73,29 +73,34 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private List<FeedItem> displayItems = new ArrayList<>();
     private final HashSet<String> displayedIds = new HashSet<>();
-    private boolean onlyMarked = false, shuffled = false;
+    private boolean onlyMarked = false, onlyKeepers = false, shuffled = false;
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
     private boolean remoteOnline = false, remoteSyncing = false, remoteWorkerRunning = false;
+    private boolean remotePrefEnabled = false;
+    private boolean batchExporting = false;
     private String remoteTaskName = "", syncMsg = null;
 
     private FrameLayout rootFrame, settingsLayer, viewerLayer;
     private View viewerScrim;
     private LinearLayout settingsSheet, viewerTopBar, viewerBottomArea;
     private View viewerSourceCell;
-    private boolean viewerClosing = false;
+    private int viewerIndex = -1;
+    private boolean viewerClosing = false, viewerChromeHidden = false;
     private ListView list;
     private FeedAdapter adapter;
-    private TextView statusTv, modeChip, orderChip, layoutBtn, clearSeenChip, emptyHint;
+    private TextView statusTv, modeChip, keeperChip, orderChip, layoutBtn, clearSeenChip, exportMarkedChip, emptyHint;
     private PulseDot statusDot;
     private LinearLayout settingsBody, viewerBox;
     private ZoomImageView viewerImg;
     private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
     private FeedItem viewerItem;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn;
-    private float dragX0, dragY0, lastPaperTickY;
+    private TextView cacheLabel, workerBtn, prefBtn;
+    private TextView[] hapticBtns;
+    private float dragX0, dragY0, lastPaperTickY, lastPaperTickX;
     private long lastPaperTickMs;
+    private int dragMode = 0; // 0=none, 1=vertical dismiss, 2=horizontal page swipe
     private boolean dragging, dragActive, passedDismissThreshold;
     private int lastTileW = 360;
     private ScaleGestureDetector pinch;
@@ -117,12 +122,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         prefs = getSharedPreferences("animit_remote", MODE_PRIVATE);
         cols = Math.max(1, Math.min(3, prefs.getInt("cols", 2)));
         shuffled = prefs.getBoolean("shuffled", false);
+        onlyKeepers = prefs.getBoolean("only_keepers", false); // default OFF
         String url = prefs.getString("server_url", DEFAULT_SERVER_URL);
 
         store = new FeedStore(this);
         sync = new SyncManager(this, store, url, this);
         hqFetcher = new HqFetcher(store);
         haptics = new Haptics(this);
+        haptics.setLevel(prefs.getInt("haptic_level", 1));
 
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -320,6 +327,13 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             rebuildDisplay();
             animateListSwap();
         });
+        keeperChip = pill("★ 精选", SURFACE2, TEXT, () -> {
+            onlyKeepers = !onlyKeepers;
+            prefs.edit().putBoolean("only_keepers", onlyKeepers).apply();
+            updateChipLabels();
+            rebuildDisplay();
+            animateListSwap();
+        });
         orderChip = pill(shuffled ? "Shuffle" : "Oldest", SURFACE2, TEXT, () -> {
             shuffled = !shuffled;
             if (shuffled) shuffleSeed = System.currentTimeMillis();
@@ -336,11 +350,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             animateListSwap();
             updateStatusLine();
         });
+        exportMarkedChip = pill("↓ 导出高清", SURFACE2, 0xFF5be3a0, this::startBatchExportMarked);
 
         addChip(chips, modeChip);
+        addChip(chips, keeperChip);
         addChip(chips, orderChip);
         addChip(chips, layoutBtn);
         addChip(chips, clearSeenChip);
+        addChip(chips, exportMarkedChip);
         hsv.addView(chips);
         header.addView(hsv);
         main.addView(header);
@@ -405,11 +422,62 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private void updateChipLabels() {
         modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed (" + store.unseenLocalCount() + ")");
         modeChip.setBackground(ripple(onlyMarked ? rounded(0xFFd63384, 20) : gradient(20, ACCENT, ACCENT2), 20));
+        if (keeperChip != null) {
+            keeperChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
+            keeperChip.setText(onlyKeepers ? "★ 仅精选" : "★ 精选");
+            keeperChip.setBackground(ripple(onlyKeepers ? rounded(0xFFb45309, 20) : rounded(SURFACE2, 20), 20));
+            keeperChip.setTextColor(onlyKeepers ? Color.WHITE : TEXT);
+        }
         orderChip.setText(shuffled ? "Shuffle" : "Oldest");
         layoutBtn.setText("x" + cols);
         if (clearSeenChip != null) {
             clearSeenChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
         }
+        if (exportMarkedChip != null) {
+            exportMarkedChip.setVisibility(onlyMarked ? View.VISIBLE : View.GONE);
+            exportMarkedChip.setText(batchExporting ? "导出中…" : "↓ 导出高清");
+        }
+    }
+
+    private void startBatchExportMarked() {
+        if (batchExporting) return;
+        List<FeedItem> todo = store.listUnexportedMarked();
+        if (todo.isEmpty()) {
+            Toast.makeText(this, "所有已 Mark 图片均已导出过", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        batchExporting = true;
+        updateChipLabels();
+        final int total = todo.size();
+        Toast.makeText(this, "开始批量拉取并导出 " + total + " 张高清图…", Toast.LENGTH_SHORT).show();
+        decodePool.execute(() -> {
+            int ok = 0;
+            int hqCount = 0;
+            for (int i = 0; i < total; i++) {
+                final int idx = i + 1;
+                FeedItem it = todo.get(i);
+                ui.post(() -> {
+                    syncMsg = "Exporting HQ " + idx + "/" + total + "…";
+                    updateStatusLine();
+                });
+                hqFetcher.ensureHqSync(it, sync.getServerUrl());
+                String savedKind = FeedStore.saveToGallery(MainActivity.this, store, it);
+                if (savedKind != null) {
+                    ok++;
+                    if (savedKind.startsWith("HQ")) hqCount++;
+                    store.markExported(it.id);
+                }
+            }
+            final int fOk = ok, fHq = hqCount;
+            ui.post(() -> {
+                batchExporting = false;
+                syncMsg = null;
+                updateChipLabels();
+                updateStatusLine();
+                if (haptics != null) haptics.confirmDone();
+                Toast.makeText(MainActivity.this, "已导出 " + fOk + "/" + total + " 张（高清 " + fHq + " 张）到相册", Toast.LENGTH_LONG).show();
+            });
+        });
     }
 
     private void setCols(int c) {
@@ -445,13 +513,15 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void rebuildDisplay() {
-        displayItems = store.listFeed(onlyMarked, shuffled, shuffleSeed);
+        displayItems = store.listFeed(onlyMarked, onlyKeepers, shuffled, shuffleSeed);
         displayedIds.clear();
         for (FeedItem it : displayItems) displayedIds.add(it.id);
         emptyHint.setVisibility(displayItems.isEmpty() ? View.VISIBLE : View.GONE);
         if (displayItems.isEmpty()) {
             if (onlyMarked) {
-                emptyHint.setText("No marked favorites yet.\nDouble-tap any image or press ♥ in the viewer.");
+                emptyHint.setText("No marked favorites yet.\nLong-press any image or press ♥ Mark in the viewer.");
+            } else if (onlyKeepers) {
+                emptyHint.setText("暂无未看精选图（★ 精选已开启）\n可关闭 ★ 精选查看全部，或等待新图打分。");
             } else if (store.seenCount() > 0) {
                 emptyHint.setText("All synced images viewed!\nWaiting for new images from Box .16… (or Reset Seen in ⚙)");
             } else {
@@ -510,7 +580,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (onlyMarked || displayItems.isEmpty()) {
             rebuildDisplay();
         } else {
-            List<FeedItem> incoming = store.listNewUnseenTail(displayedIds);
+            List<FeedItem> incoming = store.listNewUnseenTail(displayedIds, onlyKeepers);
             if (!incoming.isEmpty()) {
                 for (FeedItem it : incoming) {
                     displayItems.add(it);
@@ -743,11 +813,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         viewerTopBar.addView(closeBtn);
         viewerBox.addView(viewerTopBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Center: Pinch-to-zoom & pan ImageView (hero animated)
+        // Center: Pinch-to-zoom & pan ImageView (hero animated + single-tap immersive toggle)
         viewerImg = new ZoomImageView(this);
         viewerImg.setOnZoomHaptic(() -> {
             if (haptics != null) haptics.tick(viewerImg);
         });
+        viewerImg.setOnSingleTap(this::toggleViewerChrome);
         roundClip(viewerImg, 12);
         viewerBox.addView(viewerImg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -807,20 +878,48 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         return (c != null && !c.isRecycled()) ? c : null;
     }
 
-    private void openViewer(FeedItem it, View srcCell) {
-        viewerClosing = false;
-        viewerSourceCell = srcCell;
-        if (haptics != null) haptics.openDetail(srcCell);
+    private void toggleViewerChrome() {
+        if (viewerClosing || viewerLayer.getVisibility() != View.VISIBLE) return;
+        viewerChromeHidden = !viewerChromeHidden;
+        if (haptics != null) haptics.tick(viewerImg);
+        viewerTopBar.animate().cancel();
+        viewerBottomArea.animate().cancel();
+        if (viewerChromeHidden) {
+            viewerTopBar.animate().alpha(0f).translationY(-dp(16)).setDuration(135).setInterpolator(EASE_IN)
+                    .withEndAction(() -> viewerTopBar.setVisibility(View.INVISIBLE)).start();
+            viewerBottomArea.animate().alpha(0f).translationY(dp(20)).setDuration(135).setInterpolator(EASE_IN)
+                    .withEndAction(() -> viewerBottomArea.setVisibility(View.INVISIBLE)).start();
+        } else {
+            viewerTopBar.setVisibility(View.VISIBLE);
+            viewerBottomArea.setVisibility(View.VISIBLE);
+            viewerTopBar.animate().alpha(1f).translationY(0f).setDuration(145).setInterpolator(EASE_OUT).start();
+            viewerBottomArea.animate().alpha(1f).translationY(0f).setDuration(145).setInterpolator(EASE_OUT).start();
+        }
+    }
+
+    private View findVisibleCellFor(FeedItem target) {
+        if (list == null || target == null) return null;
+        int n = list.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View row = list.getChildAt(i);
+            if (!(row instanceof LinearLayout)) continue;
+            LinearLayout ll = (LinearLayout) row;
+            for (int c = 0; c < ll.getChildCount(); c++) {
+                View cell = ll.getChildAt(c);
+                if (cell.getTag() instanceof CellHolder && ((CellHolder) cell.getTag()).item == target) {
+                    return cell;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void bindViewerMetadataAndFetch(FeedItem it, View srcCell) {
         store.markSeen(it.id);
         store.flushSeenAsync();
         viewerItem = it;
+        viewerIndex = displayItems.indexOf(it);
 
-        // Instant frame-0 preview from already-decoded tile bitmap (zero flicker!)
-        viewerImg.animate().cancel();
-        viewerScrim.animate().cancel();
-        viewerTopBar.animate().cancel();
-        viewerBottomArea.animate().cancel();
-        viewerImg.setAlpha(1f);
         Bitmap instantBmp = extractThumbBitmap(it, srcCell);
         if (instantBmp != null) {
             viewerImg.setBitmapReset(instantBmp);
@@ -829,20 +928,127 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             viewerImg.setImageDrawable(tilePlaceholder);
         }
 
-        viewerMeta.setText("#" + it.seq + " · " + it.width + "×" + it.height + " (" + it.aspectRatio + ") · " + it.shortModel() + " · seed " + it.seed + " · 双指/双击缩放");
+        String posTag = (viewerIndex >= 0 ? ((viewerIndex + 1) + "/" + displayItems.size() + " · ") : "");
+        String criticTag = it.keepScore >= 0f
+                ? String.format(java.util.Locale.US, " · ★ %.2f", it.keepScore)
+                : "";
+        viewerMeta.setText(posTag + "#" + it.seq + " · " + it.width + "×" + it.height + " · " + it.shortModel() + criticTag + " · 左右滑切图");
         viewerCap.setText(it.attrsSummary.isEmpty() ? it.prompt : it.attrsSummary);
-        if (it.hasHfArchive()) {
-            viewerHf.setText("HF: " + it.hfPointer());
-        } else {
-            viewerHf.setText("Archive: " + it.archiveState);
-        }
+        viewerHf.setText(it.hasHfArchive() ? ("HF: " + it.hfPointer()) : ("Archive: " + it.archiveState));
         viewerHf.setVisibility(View.VISIBLE);
+
         boolean hqReady = store.hasHqFile(it);
         viewerQuality.setText(hqReady ? "HQ 缓存加载中…" : (it.hasHfArchive() ? "HF 高清拉取中…" : (it.pngAvailable ? "原图拉取中…" : "本地 WebP")));
         viewerQuality.setTextColor(MUTED);
         styleViewerLike(it.marked);
 
-        // Capture source tile screen rect for shared-element hero transition
+        // 1. Upgrade to full local WebP if HQ isn't cached yet
+        if (!hqReady && store.hasLocalFile(it)) {
+            decodePool.execute(() -> {
+                Bitmap full = store.decodeFull(it);
+                if (full != null) ui.post(() -> {
+                    if (viewerItem == it && !store.hasHqFile(it)) {
+                        viewerImg.setBitmapKeepZoom(full);
+                    }
+                });
+            });
+        }
+
+        // 2. Fetch HQ original from HF (or cache / LAN .16 PNG) and prefetch next photo in background
+        final int curIdx = viewerIndex;
+        hqFetcher.fetchAsync(it, sync.getServerUrl(), new HqFetcher.Callback() {
+            @Override public void onStatus(String itemId, String statusText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerQuality.setText(statusText);
+                        viewerQuality.setTextColor(0xFFffc14d);
+                    }
+                });
+            }
+
+            @Override public void onLoaded(String itemId, Bitmap bitmap, String badgeText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerImg.setBitmapKeepZoom(bitmap);
+                        viewerQuality.setText("✓ " + badgeText);
+                        viewerQuality.setTextColor(0xFF5be3a0);
+                        viewerQuality.animate().cancel();
+                        viewerQuality.setScaleX(0.92f);
+                        viewerQuality.setScaleY(0.92f);
+                        viewerQuality.animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(SPRING_POP).start();
+                        // Preload next photo's HF HQ silently so swiping left is instant!
+                        if (curIdx >= 0 && curIdx + 1 < displayItems.size()) {
+                            hqFetcher.prefetchAsync(displayItems.get(curIdx + 1), sync.getServerUrl());
+                        }
+                    }
+                });
+            }
+
+            @Override public void onFailed(String itemId, String reasonText) {
+                ui.post(() -> {
+                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
+                        viewerQuality.setText(reasonText);
+                        viewerQuality.setTextColor(MUTED);
+                        if (curIdx >= 0 && curIdx + 1 < displayItems.size()) {
+                            hqFetcher.prefetchAsync(displayItems.get(curIdx + 1), sync.getServerUrl());
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void stepViewer(int delta) {
+        if (viewerClosing || viewerIndex < 0) return;
+        int nextIdx = viewerIndex + delta;
+        if (nextIdx < 0 || nextIdx >= displayItems.size()) {
+            if (haptics != null) haptics.paperSnapBack();
+            resetViewerDragTransform(true);
+            return;
+        }
+        final FeedItem nextIt = displayItems.get(nextIdx);
+        final float w = Math.max(dp(260), viewerImg.getWidth());
+        final float exitX = delta > 0 ? -w * 0.92f : w * 0.92f;
+        final float enterX = delta > 0 ? w * 0.38f : -w * 0.38f;
+
+        if (haptics != null) haptics.pageFlip();
+        hqFetcher.cancelAll();
+        viewerImg.animate().cancel();
+        viewerImg.animate()
+                .translationX(exitX).scaleX(0.92f).scaleY(0.92f).alpha(0.15f)
+                .setDuration(95).setInterpolator(EASE_IN).withLayer()
+                .withEndAction(() -> {
+                    if (viewerClosing || viewerLayer.getVisibility() != View.VISIBLE) return;
+                    View cell = findVisibleCellFor(nextIt);
+                    viewerSourceCell = cell;
+                    bindViewerMetadataAndFetch(nextIt, cell);
+                    viewerImg.setTranslationX(enterX);
+                    viewerImg.setTranslationY(0f);
+                    viewerImg.setScaleX(0.95f);
+                    viewerImg.setScaleY(0.95f);
+                    viewerImg.setAlpha(0.25f);
+                    viewerImg.animate()
+                            .translationX(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(145).setInterpolator(EASE_OUT).withLayer().start();
+                }).start();
+    }
+
+    private void openViewer(FeedItem it, View srcCell) {
+        viewerClosing = false;
+        viewerChromeHidden = false;
+        viewerSourceCell = srcCell;
+        if (haptics != null) haptics.openDetail(srcCell);
+
+        viewerImg.animate().cancel();
+        viewerScrim.animate().cancel();
+        viewerTopBar.animate().cancel();
+        viewerBottomArea.animate().cancel();
+        viewerImg.setAlpha(1f);
+        viewerTopBar.setVisibility(View.VISIBLE);
+        viewerBottomArea.setVisibility(View.VISIBLE);
+
+        bindViewerMetadataAndFetch(it, srcCell);
+
         final int[] srcLoc = new int[2];
         final int srcW, srcH;
         final boolean hasHero = (srcCell != null && srcCell.getWidth() > 0 && srcCell.getHeight() > 0);
@@ -871,7 +1077,6 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 if (hasHero && dstW > 0 && dstH > 0) {
                     int[] dstLoc = new int[2];
                     viewerImg.getLocationInWindow(dstLoc);
-                    // Compute fitted image rect inside viewerImg
                     float ratio = Math.min(2.0f, Math.max(0.5f, it.ratio()));
                     float fitW = dstW, fitH = dstW * ratio;
                     if (fitH > dstH) {
@@ -906,53 +1111,6 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 viewerBottomArea.animate().alpha(1f).translationY(0f)
                         .setDuration(165).setStartDelay(25).setInterpolator(EASE_OUT).start();
                 return true;
-            }
-        });
-
-        // 1. Upgrade to full local WebP only if HQ isn't already cached locally (saves wasted decode!)
-        if (!hqReady && store.hasLocalFile(it)) {
-            decodePool.execute(() -> {
-                Bitmap full = store.decodeFull(it);
-                if (full != null) ui.post(() -> {
-                    if (viewerItem == it && !store.hasHqFile(it)) {
-                        viewerImg.setBitmapKeepZoom(full);
-                    }
-                });
-            });
-        }
-
-        // 2. Automatically fetch HQ original from HuggingFace (or local HQ cache / LAN .16 PNG)
-        hqFetcher.fetchAsync(it, sync.getServerUrl(), new HqFetcher.Callback() {
-            @Override public void onStatus(String itemId, String statusText) {
-                ui.post(() -> {
-                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
-                        viewerQuality.setText(statusText);
-                        viewerQuality.setTextColor(0xFFffc14d);
-                    }
-                });
-            }
-
-            @Override public void onLoaded(String itemId, Bitmap bitmap, String badgeText) {
-                ui.post(() -> {
-                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
-                        viewerImg.setBitmapKeepZoom(bitmap);
-                        viewerQuality.setText("✓ " + badgeText);
-                        viewerQuality.setTextColor(0xFF5be3a0);
-                        viewerQuality.animate().cancel();
-                        viewerQuality.setScaleX(0.92f);
-                        viewerQuality.setScaleY(0.92f);
-                        viewerQuality.animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(SPRING_POP).start();
-                    }
-                });
-            }
-
-            @Override public void onFailed(String itemId, String reasonText) {
-                ui.post(() -> {
-                    if (viewerItem != null && viewerItem.id.equals(itemId)) {
-                        viewerQuality.setText(reasonText);
-                        viewerQuality.setTextColor(MUTED);
-                    }
-                });
             }
         });
     }
@@ -1042,18 +1200,22 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private void resetViewerDragTransform(boolean animate) {
         if (animate) {
             viewerImg.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
-                    .setDuration(145).setInterpolator(EASE_OUT).start();
-            viewerScrim.animate().alpha(1f).setDuration(145).setInterpolator(EASE_OUT).start();
-            viewerTopBar.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
-            viewerBottomArea.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
+                    .setDuration(140).setInterpolator(EASE_OUT).start();
+            viewerScrim.animate().alpha(1f).setDuration(140).setInterpolator(EASE_OUT).start();
+            if (!viewerChromeHidden) {
+                viewerTopBar.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
+                viewerBottomArea.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
+            }
         } else {
             viewerImg.setTranslationX(0f);
             viewerImg.setTranslationY(0f);
             viewerImg.setScaleX(1f);
             viewerImg.setScaleY(1f);
             viewerScrim.setAlpha(1f);
-            viewerTopBar.setAlpha(1f);
-            viewerBottomArea.setAlpha(1f);
+            if (!viewerChromeHidden) {
+                viewerTopBar.setAlpha(1f);
+                viewerBottomArea.setAlpha(1f);
+            }
         }
     }
 
@@ -1063,7 +1225,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 dragX0 = ev.getRawX();
                 dragY0 = ev.getRawY();
                 lastPaperTickY = dragY0;
+                lastPaperTickX = dragX0;
                 lastPaperTickMs = 0L;
+                dragMode = 0;
                 dragging = true;
                 dragActive = false;
                 passedDismissThreshold = false;
@@ -1072,13 +1236,21 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 if (!dragging) break;
                 float dx = ev.getRawX() - dragX0;
                 float dy = ev.getRawY() - dragY0;
-                if (!dragActive && dy > dp(18) && dy > Math.abs(dx) * 1.15f) {
-                    dragActive = true;
-                    lastPaperTickY = ev.getRawY();
-                    lastPaperTickMs = System.currentTimeMillis();
-                    if (haptics != null) haptics.paperFriction(0f);
+                if (dragMode == 0) {
+                    if (dy > dp(16) && dy > Math.abs(dx) * 1.15f) {
+                        dragMode = 1;
+                        dragActive = true;
+                        lastPaperTickY = ev.getRawY();
+                        lastPaperTickMs = System.currentTimeMillis();
+                        if (haptics != null) haptics.paperFriction(0f);
+                    } else if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+                        dragMode = 2;
+                        dragActive = true;
+                        lastPaperTickX = ev.getRawX();
+                        lastPaperTickMs = System.currentTimeMillis();
+                    }
                 }
-                if (dragActive) {
+                if (dragMode == 1) {
                     float posDy = Math.max(0f, dy);
                     float prog = Math.min(1f, posDy / dp(320));
                     float sc = 1f - prog * 0.22f;
@@ -1087,11 +1259,11 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     viewerImg.setScaleX(sc);
                     viewerImg.setScaleY(sc);
                     viewerScrim.setAlpha(Math.max(0.12f, 1f - prog * 0.85f));
-                    float chromeAlpha = Math.max(0f, 1f - posDy / dp(110));
-                    viewerTopBar.setAlpha(chromeAlpha);
-                    viewerBottomArea.setAlpha(chromeAlpha);
-
-                    // Paper-slide micro-grain friction ticks + dismiss threshold detent
+                    if (!viewerChromeHidden) {
+                        float chromeAlpha = Math.max(0f, 1f - posDy / dp(110));
+                        viewerTopBar.setAlpha(chromeAlpha);
+                        viewerBottomArea.setAlpha(chromeAlpha);
+                    }
                     boolean over = posDy > dp(90);
                     long now = System.currentTimeMillis();
                     if (over != passedDismissThreshold) {
@@ -1105,23 +1277,51 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                         if (haptics != null) haptics.paperFriction(prog);
                     }
                     return true;
+                } else if (dragMode == 2) {
+                    boolean atStart = (viewerIndex <= 0 && dx > 0);
+                    boolean atEnd = (viewerIndex >= displayItems.size() - 1 && dx < 0);
+                    float effDx = (atStart || atEnd) ? (dx * 0.26f) : dx;
+                    float prog = Math.min(1f, Math.abs(effDx) / dp(280));
+                    viewerImg.setTranslationX(effDx);
+                    viewerImg.setScaleX(1f - prog * 0.06f);
+                    viewerImg.setScaleY(1f - prog * 0.06f);
+                    long now = System.currentTimeMillis();
+                    if (!atStart && !atEnd && Math.abs(ev.getRawX() - lastPaperTickX) >= dp(28) && (now - lastPaperTickMs) >= 32L) {
+                        lastPaperTickX = ev.getRawX();
+                        lastPaperTickMs = now;
+                        if (haptics != null) haptics.paperFriction(prog);
+                    }
+                    return true;
                 }
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (dragActive) {
+                    int mode = dragMode;
+                    float dxEnd = ev.getRawX() - dragX0;
                     float dyEnd = ev.getRawY() - dragY0;
                     dragging = false;
                     dragActive = false;
+                    dragMode = 0;
                     passedDismissThreshold = false;
-                    if (dyEnd > dp(90)) closeViewer(true);
-                    else {
-                        if (haptics != null) haptics.paperSnapBack();
-                        resetViewerDragTransform(true);
+                    if (mode == 1) {
+                        if (dyEnd > dp(90)) closeViewer(true);
+                        else {
+                            if (haptics != null) haptics.paperSnapBack();
+                            resetViewerDragTransform(true);
+                        }
+                    } else if (mode == 2) {
+                        if (dxEnd < -dp(72)) stepViewer(+1);
+                        else if (dxEnd > dp(72)) stepViewer(-1);
+                        else {
+                            if (haptics != null) haptics.paperSnapBack();
+                            resetViewerDragTransform(true);
+                        }
                     }
                     return true;
                 }
                 dragging = false;
+                dragMode = 0;
                 break;
         }
         return false;
@@ -1214,14 +1414,48 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         cacheBtns.addView(resetSeenBtn);
         settingsBody.addView(cacheBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Remote worker control
-        TextView rh = tv("Remote 24h Worker (.16)", 12, MUTED);
+        // Haptic strength level (LRA)
+        TextView hh = tv("线性马达触感强度", 12, MUTED);
+        hh.setPadding(0, dp(16), 0, dp(6));
+        settingsBody.addView(hh);
+        LinearLayout hapRow = new LinearLayout(this);
+        String[] hLabels = new String[]{"轻", "标准", "强"};
+        hapticBtns = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int lvl = i;
+            TextView hb = pill(hLabels[i], SURFACE2, TEXT, () -> {
+                prefs.edit().putInt("haptic_level", lvl).apply();
+                if (haptics != null) {
+                    haptics.setLevel(lvl);
+                    haptics.markSwitch(null, true);
+                }
+                updateHapticButtons();
+            });
+            hapticBtns[i] = hb;
+            addChip(hapRow, hb);
+        }
+        updateHapticButtons();
+        settingsBody.addView(hapRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Remote worker & Preference-weighted sampling control (.16)
+        TextView rh = tv("Remote 24h Worker & 偏好加权 (.16)", 12, MUTED);
         rh.setPadding(0, dp(18), 0, dp(6));
         settingsBody.addView(rh);
+        LinearLayout remRow = new LinearLayout(this);
         workerBtn = pill(remoteWorkerRunning ? "Stop .16 Worker" : "Start .16 Worker", SURFACE2, TEXT, () -> {
             sync.toggleWorkerAsync(!remoteWorkerRunning, () -> ui.post(this::updateStatusLine));
         });
-        settingsBody.addView(workerBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        prefBtn = pill("偏好加权: 关", SURFACE2, TEXT, () -> {
+            boolean next = !remotePrefEnabled;
+            sync.setPreferenceEnabledAsync(next, (ok, en, sum) -> ui.post(() -> {
+                remotePrefEnabled = en;
+                updatePrefButton();
+                Toast.makeText(MainActivity.this, ok ? ("偏好加权已" + (en ? "开启：" : "关闭：") + sum) : sum, Toast.LENGTH_SHORT).show();
+            }));
+        });
+        addChip(remRow, workerBtn);
+        remRow.addView(prefBtn);
+        settingsBody.addView(remRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scroll.addView(settingsBody);
         sheet.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1234,8 +1468,33 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         rootFrame.addView(settingsLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    private void updateHapticButtons() {
+        if (hapticBtns == null || haptics == null) return;
+        int cur = haptics.getLevel();
+        for (int i = 0; i < hapticBtns.length; i++) {
+            boolean on = (i == cur);
+            hapticBtns[i].setBackground(ripple(on ? gradient(20, ACCENT, ACCENT2) : rounded(SURFACE2, 20), 20));
+            hapticBtns[i].setTextColor(on ? Color.WHITE : TEXT);
+        }
+    }
+
+    private void updatePrefButton() {
+        if (prefBtn == null) return;
+        prefBtn.setText(remotePrefEnabled ? "偏好加权: 开" : "偏好加权: 关");
+        prefBtn.setBackground(ripple(remotePrefEnabled ? rounded(0xFF059669, 20) : rounded(SURFACE2, 20), 20));
+        prefBtn.setTextColor(remotePrefEnabled ? Color.WHITE : TEXT);
+    }
+
     private void openSettings() {
         updateStatusLine();
+        updateHapticButtons();
+        updatePrefButton();
+        sync.fetchPreferenceAsync((ok, en, sum) -> ui.post(() -> {
+            if (ok) {
+                remotePrefEnabled = en;
+                updatePrefButton();
+            }
+        }));
         settingsLayer.animate().cancel();
         settingsSheet.animate().cancel();
         settingsLayer.setAlpha(0f);
