@@ -69,6 +69,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private FeedStore store;
     private SyncManager sync;
     private HqFetcher hqFetcher;
+    private Haptics haptics;
 
     private List<FeedItem> displayItems = new ArrayList<>();
     private final HashSet<String> displayedIds = new HashSet<>();
@@ -93,8 +94,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private FeedItem viewerItem;
     private GradientBar cacheBar;
     private TextView cacheLabel, workerBtn;
-    private float dragX0, dragY0;
-    private boolean dragging, dragActive;
+    private float dragX0, dragY0, lastPaperTickY;
+    private long lastPaperTickMs;
+    private boolean dragging, dragActive, passedDismissThreshold;
     private int lastTileW = 360;
     private ScaleGestureDetector pinch;
     private float pinchAcc = 1f;
@@ -120,6 +122,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         store = new FeedStore(this);
         sync = new SyncManager(this, store, url, this);
         hqFetcher = new HqFetcher(store);
+        haptics = new Haptics(this);
 
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
@@ -241,7 +244,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         Drawable d = bg == ACCENT ? gradient(20, ACCENT, ACCENT2) : rounded(bg, 20);
         x.setBackground(ripple(d, 20));
         x.setPadding(dp(13), dp(7), dp(13), dp(7));
-        if (r != null) x.setOnClickListener(v -> r.run());
+        if (r != null) x.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            r.run();
+        });
         pressable(x);
         return x;
     }
@@ -582,7 +588,6 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     cell.setOnLongClickListener(v -> {
                         FeedItem cur = holder.item;
                         if (cur != null) {
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                             toggleMark(cur, cell);
                             return true;
                         }
@@ -663,6 +668,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private void toggleMark(FeedItem it, View burstAnchor) {
         boolean next = !it.marked;
+        // Fire crisp mechanical toggle switch haptic immediately on press (0ms latency)
+        if (haptics != null) haptics.markSwitch(burstAnchor != null ? burstAnchor : viewerLike, next);
         store.setMarkedLocal(it.id, next, true);
         sync.pushMarkAsync(it.id, next);
         if (burstAnchor instanceof FrameLayout && next) {
@@ -678,11 +685,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         updateChipLabels();
         if (viewerItem != null && viewerItem.id.equals(it.id)) {
             styleViewerLike(next);
-            viewerLike.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             viewerLike.animate().cancel();
             viewerLike.setScaleX(0.95f);
             viewerLike.setScaleY(0.95f);
-            viewerLike.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(SPRING_POP).start();
+            viewerLike.animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(SPRING_POP).start();
         }
         if (onlyMarked && !next) rebuildDisplay();
         else adapter.notifyDataSetChanged();
@@ -739,6 +745,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
         // Center: Pinch-to-zoom & pan ImageView (hero animated)
         viewerImg = new ZoomImageView(this);
+        viewerImg.setOnZoomHaptic(() -> {
+            if (haptics != null) haptics.tick(viewerImg);
+        });
         roundClip(viewerImg, 12);
         viewerBox.addView(viewerImg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -801,6 +810,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private void openViewer(FeedItem it, View srcCell) {
         viewerClosing = false;
         viewerSourceCell = srcCell;
+        if (haptics != null) haptics.openDetail(srcCell);
         store.markSeen(it.id);
         store.flushSeenAsync();
         viewerItem = it;
@@ -948,8 +958,13 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void closeViewer() {
+        closeViewer(false);
+    }
+
+    private void closeViewer(boolean fromDrag) {
         if (viewerClosing || viewerLayer.getVisibility() != View.VISIBLE) return;
         viewerClosing = true;
+        if (haptics != null) haptics.paperDismiss();
         if (hqFetcher != null) hqFetcher.cancelAll();
         viewerImg.resetZoom();
 
@@ -1047,8 +1062,11 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             case MotionEvent.ACTION_DOWN:
                 dragX0 = ev.getRawX();
                 dragY0 = ev.getRawY();
+                lastPaperTickY = dragY0;
+                lastPaperTickMs = 0L;
                 dragging = true;
                 dragActive = false;
+                passedDismissThreshold = false;
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!dragging) break;
@@ -1056,6 +1074,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 float dy = ev.getRawY() - dragY0;
                 if (!dragActive && dy > dp(18) && dy > Math.abs(dx) * 1.15f) {
                     dragActive = true;
+                    lastPaperTickY = ev.getRawY();
+                    lastPaperTickMs = System.currentTimeMillis();
+                    if (haptics != null) haptics.paperFriction(0f);
                 }
                 if (dragActive) {
                     float posDy = Math.max(0f, dy);
@@ -1069,6 +1090,20 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     float chromeAlpha = Math.max(0f, 1f - posDy / dp(110));
                     viewerTopBar.setAlpha(chromeAlpha);
                     viewerBottomArea.setAlpha(chromeAlpha);
+
+                    // Paper-slide micro-grain friction ticks + dismiss threshold detent
+                    boolean over = posDy > dp(90);
+                    long now = System.currentTimeMillis();
+                    if (over != passedDismissThreshold) {
+                        passedDismissThreshold = over;
+                        lastPaperTickY = ev.getRawY();
+                        lastPaperTickMs = now;
+                        if (haptics != null) haptics.paperDetent();
+                    } else if (Math.abs(ev.getRawY() - lastPaperTickY) >= dp(20) && (now - lastPaperTickMs) >= 26L) {
+                        lastPaperTickY = ev.getRawY();
+                        lastPaperTickMs = now;
+                        if (haptics != null) haptics.paperFriction(prog);
+                    }
                     return true;
                 }
                 break;
@@ -1078,8 +1113,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     float dyEnd = ev.getRawY() - dragY0;
                     dragging = false;
                     dragActive = false;
-                    if (dyEnd > dp(90)) closeViewer();
-                    else resetViewerDragTransform(true);
+                    passedDismissThreshold = false;
+                    if (dyEnd > dp(90)) closeViewer(true);
+                    else {
+                        if (haptics != null) haptics.paperSnapBack();
+                        resetViewerDragTransform(true);
+                    }
                     return true;
                 }
                 dragging = false;
