@@ -72,8 +72,23 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private Haptics haptics;
 
     private List<FeedItem> displayItems = new ArrayList<>();
+    private final ArrayList<RowSpec> displayRows = new ArrayList<>();
     private final HashSet<String> displayedIds = new HashSet<>();
     private boolean onlyMarked = false, onlyKeepers = false, shuffled = false;
+
+    private static final class RowSpec {
+        final int startIdx;
+        final int count;
+        final int heightPx;
+        final int[] widthsPx;
+
+        RowSpec(int startIdx, int count, int heightPx, int[] widthsPx) {
+            this.startIdx = startIdx;
+            this.count = count;
+            this.heightPx = heightPx;
+            this.widthsPx = widthsPx;
+        }
+    }
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
     private boolean remoteOnline = false, remoteSyncing = false, remoteWorkerRunning = false;
@@ -169,6 +184,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (hqFetcher != null) hqFetcher.shutdown();
         decodePool.shutdownNow();
         store.shutdown();
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        ui.post(() -> {
+            rebuildRows();
+            if (adapter != null) adapter.notifyDataSetChanged();
+        });
     }
 
     @Override public void onBackPressed() {
@@ -386,11 +409,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 }
             }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
-                if (onlyMarked || visibleItemCount <= 0 || displayItems.isEmpty()) return;
-                int lastRow = Math.min(totalItemCount - 1, firstVisibleItem + visibleItemCount - 1);
+                if (onlyMarked || visibleItemCount <= 0 || displayRows.isEmpty()) return;
+                int lastRow = Math.min(displayRows.size() - 1, firstVisibleItem + visibleItemCount - 1);
                 for (int r = Math.max(0, firstVisibleItem); r <= lastRow; r++) {
-                    for (int c = 0; c < cols; c++) {
-                        int idx = r * cols + c;
+                    RowSpec spec = displayRows.get(r);
+                    for (int c = 0; c < spec.count; c++) {
+                        int idx = spec.startIdx + c;
                         if (idx >= 0 && idx < displayItems.size()) {
                             store.markSeen(displayItems.get(idx).id);
                         }
@@ -486,8 +510,117 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         cols = c;
         prefs.edit().putInt("cols", cols).apply();
         updateChipLabels();
+        rebuildRows();
         adapter.notifyDataSetChanged();
         animateListSwap();
+    }
+
+    /**
+     * Google Photos / Flickr-style Justified Row Layout:
+     * Balances mixed portrait (9:16, 3:4), square (1:1), and landscape (4:3, 16:9) images
+     * so every row has uniform height, exact natural aspect ratios, and zero empty gaps.
+     */
+    private void rebuildRows() {
+        displayRows.clear();
+        int n = displayItems.size();
+        if (n == 0) return;
+
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int padH = dp(16);
+        int gap = dp(8);
+        int contentW = Math.max(dp(240), screenW - padH);
+
+        int idx = 0;
+        while (idx < n) {
+            if (cols == 1) {
+                float ar = safeAr(displayItems.get(idx));
+                int h = Math.round(clampF(contentW / ar, contentW * 0.45f, contentW * 1.65f));
+                displayRows.add(new RowSpec(idx, 1, h, new int[]{contentW}));
+                idx += 1;
+                continue;
+            }
+
+            int maxPerRow = cols; // 2 or 3
+            int start = idx;
+            float sumAr = 0f;
+            int cnt = 0;
+
+            while (idx < n && cnt < maxPerRow) {
+                float ar = safeAr(displayItems.get(idx));
+                if (cnt == 0) {
+                    sumAr = ar;
+                    cnt = 1;
+                    idx++;
+                    // In x2 mode, let a very wide landscape stand alone unless paired with a portrait
+                    if (cols == 2 && ar >= 1.50f && idx < n && safeAr(displayItems.get(idx)) >= 1.05f) {
+                        break;
+                    }
+                    // In x3 mode, let ultra-wide landscape pair with at most 1 portrait (or stand alone if next is also wide)
+                    if (cols == 3 && ar >= 1.60f && idx < n && safeAr(displayItems.get(idx)) >= 1.25f) {
+                        break;
+                    }
+                } else {
+                    float nextSum = sumAr + ar;
+                    float maxSumAr = (cols == 2) ? 2.55f : 2.75f;
+                    // Stop before cramming too many wide items into a tiny strip
+                    if (nextSum > maxSumAr) {
+                        break;
+                    }
+                    sumAr = nextSum;
+                    cnt++;
+                    idx++;
+                    // In x3 mode, if 2 items already fill a wide balanced row (e.g. 16:9 + 9:16 = 2.34, or 4:3 + 1:1 = 2.33), close row
+                    if (cols == 3 && cnt == 2 && sumAr >= 1.95f) {
+                        break;
+                    }
+                }
+            }
+
+            int availW = Math.max(dp(120), contentW - gap * (cnt - 1));
+            boolean isIncompleteTail = (idx >= n && cnt < maxPerRow && sumAr < (cols == 2 ? 0.95f : 1.40f));
+            float rawH = availW / Math.max(0.35f, sumAr);
+            float minH = contentW * (cols == 2 ? 0.34f : 0.28f);
+            float maxH = contentW * (cols == 2 ? 0.96f : 0.66f);
+            int rowH;
+            int[] widths = new int[cnt];
+
+            if (isIncompleteTail) {
+                // Keep trailing incomplete row at natural proportion instead of stretching giant
+                float targetArSum = cols * 0.62f;
+                rowH = Math.round(clampF(availW / targetArSum, minH, maxH));
+                for (int c = 0; c < cnt; c++) {
+                    float ar = safeAr(displayItems.get(start + c));
+                    widths[c] = Math.max(dp(64), Math.min(availW, Math.round(rowH * ar)));
+                }
+            } else {
+                rowH = Math.round(clampF(rawH, minH, maxH));
+                int used = 0;
+                for (int c = 0; c < cnt; c++) {
+                    if (c == cnt - 1) {
+                        widths[c] = Math.max(dp(48), availW - used);
+                    } else {
+                        float ar = safeAr(displayItems.get(start + c));
+                        int w = Math.max(dp(48), Math.round(availW * (ar / sumAr)));
+                        widths[c] = w;
+                        used += w;
+                    }
+                }
+            }
+            displayRows.add(new RowSpec(start, cnt, rowH, widths));
+        }
+    }
+
+    private static float safeAr(FeedItem it) {
+        if (it == null || it.width <= 0 || it.height <= 0) return 0.75f;
+        return clampF((float) it.width / (float) it.height, 0.48f, 2.25f);
+    }
+
+    private static float clampF(float v, float lo, float hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private static int quantizeWidth(int px) {
+        return Math.max(128, ((px + 63) / 64) * 64);
     }
 
     private void animateListSwap() {
@@ -499,15 +632,19 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void prefetchNextRows(int lastVisibleRow) {
-        if (displayItems.isEmpty() || lastVisibleRow < 0) return;
-        int startIdx = (lastVisibleRow + 1) * cols;
-        int endIdx = Math.min(displayItems.size(), startIdx + cols * 2);
-        final int tw = lastTileW;
-        for (int i = startIdx; i < endIdx; i++) {
-            final FeedItem it = displayItems.get(i);
-            final String key = it.id + "@" + tw;
-            if (store.getCached(key) == null && store.hasLocalFile(it)) {
-                decodePool.execute(() -> store.decodeThumb(it, tw));
+        if (displayRows.isEmpty() || lastVisibleRow < 0) return;
+        int endRow = Math.min(displayRows.size() - 1, lastVisibleRow + 2);
+        for (int r = lastVisibleRow + 1; r <= endRow; r++) {
+            RowSpec spec = displayRows.get(r);
+            for (int c = 0; c < spec.count; c++) {
+                int idx = spec.startIdx + c;
+                if (idx >= displayItems.size()) continue;
+                final FeedItem it = displayItems.get(idx);
+                final int tw = quantizeWidth(spec.widthsPx[c]);
+                final String key = it.id + "@" + tw;
+                if (store.getCached(key) == null && store.hasLocalFile(it)) {
+                    decodePool.execute(() -> store.decodeThumb(it, tw));
+                }
             }
         }
     }
@@ -529,6 +666,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             }
         }
         updateChipLabels();
+        rebuildRows();
         adapter.notifyDataSetChanged();
     }
 
@@ -587,6 +725,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     displayedIds.add(it.id);
                 }
                 emptyHint.setVisibility(View.GONE);
+                rebuildRows();
                 adapter.notifyDataSetChanged();
             }
             updateChipLabels();
@@ -604,40 +743,43 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         });
     }
 
-    // --------------------------------------------------------- Feed Adapter
+    // --------------------------------------------------------- Feed Adapter (Justified Multi-Aspect Rows)
     private static final class CellHolder {
-        AspectImageView iv;
+        ImageView iv;
         TextView heart;
         FeedItem item;
-        float lastRatio = -1f;
-        long lastTap = 0L;
     }
 
     private final class FeedAdapter extends BaseAdapter {
         @Override public int getCount() {
-            return (displayItems.size() + cols - 1) / cols;
+            return displayRows.size();
         }
-        @Override public Object getItem(int pos) { return pos; }
+        @Override public Object getItem(int pos) { return displayRows.get(pos); }
         @Override public long getItemId(int pos) { return pos; }
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int pos) {
+            return Math.max(0, Math.min(2, displayRows.get(pos).count - 1));
+        }
 
         @Override public View getView(int rowIdx, View convertView, ViewGroup parent) {
+            RowSpec spec = displayRows.get(rowIdx);
+            int cnt = spec.count;
             LinearLayout row;
-            if (convertView instanceof LinearLayout && Integer.valueOf(cols).equals(convertView.getTag())) {
+            if (convertView instanceof LinearLayout && Integer.valueOf(cnt).equals(convertView.getTag())) {
                 row = (LinearLayout) convertView;
             } else {
                 row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setPadding(dp(8), dp(4), dp(8), dp(4));
-                row.setTag(cols);
-                for (int c = 0; c < cols; c++) {
+                row.setTag(cnt);
+                for (int c = 0; c < cnt; c++) {
                     FrameLayout cell = new FrameLayout(MainActivity.this);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    lp.leftMargin = dp(4);
-                    lp.rightMargin = dp(4);
-                    AspectImageView iv = new AspectImageView(MainActivity.this);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(120), dp(160));
+                    if (c > 0) lp.leftMargin = dp(8);
+                    ImageView iv = new ImageView(MainActivity.this);
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    cell.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                    TextView heart = tv("♥", cols == 1 ? 18 : 13, ACCENT);
+                    cell.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    TextView heart = tv("♥", cnt == 1 ? 18 : 13, ACCENT);
                     heart.setPadding(dp(6), dp(2), dp(6), dp(2));
                     heart.setBackground(rounded(0xAA0C0C11, 10));
                     FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
@@ -667,16 +809,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 }
             }
 
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            int tileW = Math.max(120, (screenW - dp(16) - dp(8 * cols)) / cols);
-            lastTileW = tileW;
-
-            for (int c = 0; c < cols; c++) {
+            for (int c = 0; c < cnt; c++) {
                 FrameLayout cell = (FrameLayout) row.getChildAt(c);
                 CellHolder holder = (CellHolder) cell.getTag();
-                AspectImageView iv = holder.iv;
+                ImageView iv = holder.iv;
                 TextView heart = holder.heart;
-                int idx = rowIdx * cols + c;
+                int idx = spec.startIdx + c;
                 if (idx >= displayItems.size()) {
                     cell.setVisibility(View.INVISIBLE);
                     holder.item = null;
@@ -684,15 +822,21 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     continue;
                 }
                 cell.setVisibility(View.VISIBLE);
+                int wPx = spec.widthsPx[c];
+                int hPx = spec.heightPx;
+                LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) cell.getLayoutParams();
+                if (clp.width != wPx || clp.height != hPx) {
+                    clp.width = wPx;
+                    clp.height = hPx;
+                    cell.setLayoutParams(clp);
+                }
+
                 FeedItem it = displayItems.get(idx);
                 holder.item = it;
-                float r = Math.min(2.0f, Math.max(0.5f, it.ratio()));
-                if (Math.abs(r - holder.lastRatio) > 0.005f) {
-                    holder.lastRatio = r;
-                    iv.setRatio(r);
-                }
                 heart.setVisibility(it.marked ? View.VISIBLE : View.GONE);
 
+                int tileW = quantizeWidth(wPx);
+                lastTileW = tileW;
                 String bindKey = it.id + "@" + tileW;
                 if (!bindKey.equals(iv.getTag())) {
                     iv.setTag(bindKey);
@@ -701,9 +845,13 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     if (cached != null && !cached.isRecycled()) {
                         iv.setImageBitmap(cached);
                         iv.setAlpha(1f);
+                        iv.setScaleX(1f);
+                        iv.setScaleY(1f);
                     } else if (store.hasLocalFile(it)) {
                         iv.setImageDrawable(tilePlaceholder);
                         iv.setAlpha(1f);
+                        iv.setScaleX(1f);
+                        iv.setScaleY(1f);
                         decodePool.execute(() -> {
                             if (!bindKey.equals(iv.getTag())) return;
                             Bitmap bmp = store.decodeThumb(it, tileW);
