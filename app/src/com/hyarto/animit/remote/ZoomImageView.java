@@ -9,8 +9,9 @@ import android.graphics.drawable.Drawable;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
+import android.widget.OverScroller;
 
 /**
  * Pure-Android pinch-to-zoom, pan, and double-tap zoom ImageView.
@@ -35,11 +36,30 @@ final class ZoomImageView extends ImageView {
 
     private final ScaleGestureDetector scaleDetector;
     private final GestureDetector gestureDetector;
+    private final OverScroller flingScroller;
+    private static final PathInterpolator ZOOM_EASE = new PathInterpolator(0.2f, 1f, 0.32f, 1f);
     private ValueAnimator zoomAnim;
+    private int lastFlingX, lastFlingY;
+
+    private final Runnable flingTick = new Runnable() {
+        @Override public void run() {
+            if (flingScroller.computeScrollOffset()) {
+                int cx = flingScroller.getCurrX();
+                int cy = flingScroller.getCurrY();
+                drawMatrix.postTranslate(cx - lastFlingX, cy - lastFlingY);
+                lastFlingX = cx;
+                lastFlingY = cy;
+                clampTranslation();
+                setImageMatrix(drawMatrix);
+                postOnAnimation(this);
+            }
+        }
+    };
 
     ZoomImageView(Context ctx) {
         super(ctx);
         setScaleType(ScaleType.MATRIX);
+        flingScroller = new OverScroller(ctx);
 
         scaleDetector = new ScaleGestureDetector(ctx, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector d) {
@@ -60,6 +80,16 @@ final class ZoomImageView extends ImageView {
             @Override public boolean onDoubleTap(MotionEvent e) {
                 float target = userScale > 1.35f ? MIN_SCALE : DOUBLE_TAP_SCALE;
                 animateZoomTo(target, e.getX(), e.getY());
+                return true;
+            }
+
+            @Override public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (!isZoomed()) return false;
+                flingScroller.forceFinished(true);
+                lastFlingX = 0;
+                lastFlingY = 0;
+                flingScroller.fling(0, 0, Math.round(vx), Math.round(vy), -6000, 6000, -6000, 6000);
+                postOnAnimation(flingTick);
                 return true;
             }
         });
@@ -175,8 +205,8 @@ final class ZoomImageView extends ImageView {
         cancelAnim();
         float startScale = userScale;
         zoomAnim = ValueAnimator.ofFloat(startScale, targetScale);
-        zoomAnim.setDuration(220);
-        zoomAnim.setInterpolator(new DecelerateInterpolator());
+        zoomAnim.setDuration(160);
+        zoomAnim.setInterpolator(ZOOM_EASE);
         zoomAnim.addUpdateListener(a -> {
             float cur = (Float) a.getAnimatedValue();
             float applied = cur / userScale;
@@ -189,6 +219,8 @@ final class ZoomImageView extends ImageView {
     }
 
     private void cancelAnim() {
+        removeCallbacks(flingTick);
+        if (flingScroller != null) flingScroller.forceFinished(true);
         if (zoomAnim != null) {
             zoomAnim.cancel();
             zoomAnim = null;
@@ -197,6 +229,10 @@ final class ZoomImageView extends ImageView {
 
     @Override public boolean onTouchEvent(MotionEvent ev) {
         if (getDrawable() == null) return false;
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            removeCallbacks(flingTick);
+            flingScroller.forceFinished(true);
+        }
         scaleDetector.onTouchEvent(ev);
         gestureDetector.onTouchEvent(ev);
 

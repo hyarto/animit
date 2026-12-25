@@ -400,11 +400,16 @@ final class FeedStore {
         if (f == null || !f.isFile()) return null;
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            int srcW = item.width;
+            if (srcW <= 0) {
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+                srcW = opts.outWidth;
+                opts.inJustDecodeBounds = false;
+            }
             int sample = 1;
-            while (opts.outWidth / (sample * 2) >= Math.max(120, targetW)) sample *= 2;
-            opts.inJustDecodeBounds = false;
+            int minW = Math.max(120, targetW);
+            while (srcW / (sample * 2) >= minW) sample *= 2;
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);

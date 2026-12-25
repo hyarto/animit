@@ -13,6 +13,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -21,13 +22,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -52,6 +56,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private static final String DEFAULT_SERVER_URL = "http://192.168.124.16:18090";
     private static final int BG = 0xFF0c0c11, SURFACE = 0xFF16161e, SURFACE2 = 0xFF22222d;
     private static final int ACCENT = 0xFFff6fa5, ACCENT2 = 0xFF8f7bff, TEXT = 0xFFeeedf6, MUTED = 0xFF8b8ba3;
+    private static final PathInterpolator EASE_OUT = new PathInterpolator(0.2f, 1f, 0.32f, 1f);
+    private static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
+    private static final OvershootInterpolator SPRING_POP = new OvershootInterpolator(1.7f);
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
@@ -72,6 +79,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private String remoteTaskName = "", syncMsg = null;
 
     private FrameLayout rootFrame, settingsLayer, viewerLayer;
+    private View viewerScrim;
+    private LinearLayout settingsSheet, viewerTopBar, viewerBottomArea;
+    private View viewerSourceCell;
+    private boolean viewerClosing = false;
     private ListView list;
     private FeedAdapter adapter;
     private TextView statusTv, modeChip, orderChip, layoutBtn, clearSeenChip, emptyHint;
@@ -82,8 +93,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private FeedItem viewerItem;
     private GradientBar cacheBar;
     private TextView cacheLabel, workerBtn;
-    private float dragY0;
+    private float dragX0, dragY0;
     private boolean dragging, dragActive;
+    private int lastTileW = 360;
     private ScaleGestureDetector pinch;
     private float pinchAcc = 1f;
     private float dp;
@@ -149,12 +161,24 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         store.shutdown();
     }
 
+    @Override public void onBackPressed() {
+        if (viewerLayer != null && viewerLayer.getVisibility() == View.VISIBLE) {
+            closeViewer();
+            return;
+        }
+        if (settingsLayer != null && settingsLayer.getVisibility() == View.VISIBLE) {
+            closeSettings();
+            return;
+        }
+        super.onBackPressed();
+    }
+
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewerLayer.getVisibility() == View.VISIBLE) {
+            if (viewerClosing) return true;
             if (ev.getPointerCount() > 1 || (viewerImg != null && viewerImg.isZoomed())) {
                 if (dragActive) {
-                    viewerBox.setTranslationY(0f);
-                    viewerLayer.setAlpha(1f);
+                    resetViewerDragTransform(false);
                 }
                 dragging = false;
                 dragActive = false;
@@ -197,12 +221,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     x.animate().cancel();
-                    x.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).setInterpolator(new DecelerateInterpolator()).start();
+                    x.animate().scaleX(0.95f).scaleY(0.95f).setDuration(60).setInterpolator(EASE_OUT).start();
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     x.animate().cancel();
-                    x.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(new OvershootInterpolator(2.6f)).start();
+                    x.animate().scaleX(1f).scaleY(1f).setDuration(145).setInterpolator(SPRING_POP).start();
                     break;
                 default:
                     break;
@@ -288,6 +312,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             onlyMarked = !onlyMarked;
             updateChipLabels();
             rebuildDisplay();
+            animateListSwap();
         });
         orderChip = pill(shuffled ? "Shuffle" : "Oldest", SURFACE2, TEXT, () -> {
             shuffled = !shuffled;
@@ -295,12 +320,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             prefs.edit().putBoolean("shuffled", shuffled).apply();
             updateChipLabels();
             rebuildDisplay();
+            animateListSwap();
         });
         layoutBtn = pill("x" + cols, SURFACE2, TEXT, () -> setCols(cols == 3 ? 1 : cols + 1));
         clearSeenChip = pill("✓ 清已看", SURFACE2, TEXT, () -> {
-            store.flushSeen();
+            store.flushSeenAsync();
             rebuildDisplay();
             list.setSelection(0);
+            animateListSwap();
             updateStatusLine();
         });
 
@@ -332,6 +359,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                         updateChipLabels();
                         updateStatusLine();
                     }
+                    prefetchNextRows(view.getLastVisiblePosition());
                 }
             }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
@@ -385,6 +413,29 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         prefs.edit().putInt("cols", cols).apply();
         updateChipLabels();
         adapter.notifyDataSetChanged();
+        animateListSwap();
+    }
+
+    private void animateListSwap() {
+        if (list == null) return;
+        list.animate().cancel();
+        list.setAlpha(0.75f);
+        list.setTranslationY(dp(6));
+        list.animate().alpha(1f).translationY(0f).setDuration(110).setInterpolator(EASE_OUT).start();
+    }
+
+    private void prefetchNextRows(int lastVisibleRow) {
+        if (displayItems.isEmpty() || lastVisibleRow < 0) return;
+        int startIdx = (lastVisibleRow + 1) * cols;
+        int endIdx = Math.min(displayItems.size(), startIdx + cols * 2);
+        final int tw = lastTileW;
+        for (int i = startIdx; i < endIdx; i++) {
+            final FeedItem it = displayItems.get(i);
+            final String key = it.id + "@" + tw;
+            if (store.getCached(key) == null && store.hasLocalFile(it)) {
+                decodePool.execute(() -> store.decodeThumb(it, tw));
+            }
+        }
     }
 
     private void rebuildDisplay() {
@@ -523,19 +574,19 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     holder.iv = iv;
                     holder.heart = heart;
                     cell.setTag(holder);
+                    pressable(cell);
                     cell.setOnClickListener(v -> {
                         FeedItem cur = holder.item;
-                        if (cur == null) return;
-                        long now = System.currentTimeMillis();
-                        if (now - holder.lastTap < 280) {
-                            holder.lastTap = 0;
+                        if (cur != null) openViewer(cur, cell);
+                    });
+                    cell.setOnLongClickListener(v -> {
+                        FeedItem cur = holder.item;
+                        if (cur != null) {
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                             toggleMark(cur, cell);
-                        } else {
-                            holder.lastTap = now;
-                            ui.postDelayed(() -> {
-                                if (holder.lastTap == now && holder.item == cur) openViewer(cur);
-                            }, 290);
+                            return true;
                         }
+                        return false;
                     });
                     row.addView(cell, lp);
                 }
@@ -543,6 +594,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
             int screenW = getResources().getDisplayMetrics().widthPixels;
             int tileW = Math.max(120, (screenW - dp(16) - dp(8 * cols)) / cols);
+            lastTileW = tileW;
 
             for (int c = 0; c < cols; c++) {
                 FrameLayout cell = (FrameLayout) row.getChildAt(c);
@@ -587,9 +639,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                                     iv.setImageBitmap(bmp);
                                     if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING) {
                                         iv.setAlpha(1f);
+                                        iv.setScaleX(1f);
+                                        iv.setScaleY(1f);
                                     } else {
                                         iv.setAlpha(0f);
-                                        iv.animate().alpha(1f).setDuration(110).start();
+                                        iv.setScaleX(0.97f);
+                                        iv.setScaleY(0.97f);
+                                        iv.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                                                .setDuration(85).setInterpolator(EASE_OUT).start();
                                     }
                                 }
                             });
@@ -612,15 +669,20 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             FrameLayout fl = (FrameLayout) burstAnchor;
             TextView pop = tv("♥", 36, ACCENT);
             fl.addView(pop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-            pop.setScaleX(0.3f);
-            pop.setScaleY(0.3f);
-            pop.animate().scaleX(1.3f).scaleY(1.3f).alpha(0f).setDuration(420)
-                    .setInterpolator(new OvershootInterpolator(2.2f))
+            pop.setScaleX(0.4f);
+            pop.setScaleY(0.4f);
+            pop.animate().scaleX(1.25f).scaleY(1.25f).alpha(0f).setDuration(260)
+                    .setInterpolator(SPRING_POP)
                     .withEndAction(() -> fl.removeView(pop)).start();
         }
         updateChipLabels();
         if (viewerItem != null && viewerItem.id.equals(it.id)) {
             styleViewerLike(next);
+            viewerLike.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            viewerLike.animate().cancel();
+            viewerLike.setScaleX(0.95f);
+            viewerLike.setScaleY(0.95f);
+            viewerLike.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(SPRING_POP).start();
         }
         if (onlyMarked && !next) rebuildDisplay();
         else adapter.notifyDataSetChanged();
@@ -633,31 +695,36 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         viewerLike.setTextColor(Color.WHITE);
     }
 
-    // --------------------------------------------------------- Full-screen Viewer
+    // --------------------------------------------------------- Full-screen Viewer (Shared-Element Hero Transition)
     private void buildViewer() {
         viewerLayer = new FrameLayout(this);
-        viewerLayer.setBackgroundColor(0xF207070b);
         viewerLayer.setVisibility(View.GONE);
-        viewerLayer.setOnClickListener(v -> closeViewer());
+
+        viewerScrim = new View(this);
+        viewerScrim.setBackgroundColor(0xF507070b);
+        viewerScrim.setOnClickListener(v -> closeViewer());
+        viewerLayer.addView(viewerScrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         viewerBox = new LinearLayout(this);
         viewerBox.setOrientation(LinearLayout.VERTICAL);
         viewerBox.setPadding(dp(14), dp(14), dp(14), dp(18));
         viewerBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        viewerBox.setOnClickListener(v -> {}); // keep open on card tap
+        viewerBox.setClipChildren(false);
+        viewerBox.setClipToPadding(false);
+        viewerBox.setOnClickListener(v -> {});
 
         // Top bar: quality badge on left, Save + Close on top-right
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(0, 0, 0, dp(10));
+        viewerTopBar = new LinearLayout(this);
+        viewerTopBar.setGravity(Gravity.CENTER_VERTICAL);
+        viewerTopBar.setPadding(0, 0, 0, dp(10));
 
         viewerQuality = tv("本地 WebP", 11.5f, MUTED);
         viewerQuality.setBackground(rounded(SURFACE, 14));
         viewerQuality.setPadding(dp(10), dp(5), dp(10), dp(5));
-        topBar.addView(viewerQuality, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        viewerTopBar.addView(viewerQuality, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View spacer = new View(this);
-        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        viewerTopBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         TextView saveBtn = pill("Save", SURFACE2, TEXT, () -> {
             if (viewerItem != null) {
@@ -666,23 +733,27 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             }
         });
         TextView closeBtn = pill("✕ Close", SURFACE2, TEXT, this::closeViewer);
-        addChip(topBar, saveBtn);
-        topBar.addView(closeBtn);
-        viewerBox.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addChip(viewerTopBar, saveBtn);
+        viewerTopBar.addView(closeBtn);
+        viewerBox.addView(viewerTopBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Center: Pinch-to-zoom & pan ImageView
+        // Center: Pinch-to-zoom & pan ImageView (hero animated)
         viewerImg = new ZoomImageView(this);
         roundClip(viewerImg, 12);
         viewerBox.addView(viewerImg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Bottom metadata + big thumb-friendly Mark button
+        viewerBottomArea = new LinearLayout(this);
+        viewerBottomArea.setOrientation(LinearLayout.VERTICAL);
+
         viewerMeta = tv("", 11f, MUTED);
         viewerMeta.setPadding(dp(2), dp(8), dp(2), dp(2));
-        viewerBox.addView(viewerMeta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        viewerBottomArea.addView(viewerMeta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         viewerCap = tv("", 12f, TEXT);
         viewerCap.setMaxLines(2);
         viewerCap.setPadding(dp(2), 0, dp(2), 0);
-        viewerBox.addView(viewerCap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        viewerBottomArea.addView(viewerCap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         viewerHf = tv("", 11f, ACCENT2);
         viewerHf.setMaxLines(1);
@@ -694,9 +765,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 Toast.makeText(this, "Copied HF shard pointer", Toast.LENGTH_SHORT).show();
             }
         });
-        viewerBox.addView(viewerHf, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        viewerBottomArea.addView(viewerHf, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Bottom: One large, thumb-friendly Mark button
         viewerLike = tv("♡  Mark", 16f, Color.WHITE);
         viewerLike.setTypeface(Typeface.DEFAULT_BOLD);
         viewerLike.setGravity(Gravity.CENTER);
@@ -708,37 +778,129 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         styleViewerLike(false);
         LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
         markLp.topMargin = dp(2);
-        viewerBox.addView(viewerLike, markLp);
+        viewerBottomArea.addView(viewerLike, markLp);
+
+        viewerBox.addView(viewerBottomArea, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         viewerLayer.addView(viewerBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         rootFrame.addView(viewerLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    private void openViewer(FeedItem it) {
+    private Bitmap extractThumbBitmap(FeedItem it, View srcCell) {
+        if (srcCell != null && srcCell.getTag() instanceof CellHolder) {
+            Drawable d = ((CellHolder) srcCell.getTag()).iv.getDrawable();
+            if (d instanceof BitmapDrawable) {
+                Bitmap b = ((BitmapDrawable) d).getBitmap();
+                if (b != null && !b.isRecycled()) return b;
+            }
+        }
+        Bitmap c = store.getCached(it.id + "@" + lastTileW);
+        return (c != null && !c.isRecycled()) ? c : null;
+    }
+
+    private void openViewer(FeedItem it, View srcCell) {
+        viewerClosing = false;
+        viewerSourceCell = srcCell;
         store.markSeen(it.id);
         store.flushSeenAsync();
         viewerItem = it;
-        viewerImg.resetZoom();
-        viewerImg.setImageDrawable(tilePlaceholder);
+
+        // Instant frame-0 preview from already-decoded tile bitmap (zero flicker!)
+        viewerImg.animate().cancel();
+        viewerScrim.animate().cancel();
+        viewerTopBar.animate().cancel();
+        viewerBottomArea.animate().cancel();
+        viewerImg.setAlpha(1f);
+        Bitmap instantBmp = extractThumbBitmap(it, srcCell);
+        if (instantBmp != null) {
+            viewerImg.setBitmapReset(instantBmp);
+        } else {
+            viewerImg.resetZoom();
+            viewerImg.setImageDrawable(tilePlaceholder);
+        }
+
         viewerMeta.setText("#" + it.seq + " · " + it.width + "×" + it.height + " (" + it.aspectRatio + ") · " + it.shortModel() + " · seed " + it.seed + " · 双指/双击缩放");
         viewerCap.setText(it.attrsSummary.isEmpty() ? it.prompt : it.attrsSummary);
         if (it.hasHfArchive()) {
             viewerHf.setText("HF: " + it.hfPointer());
-            viewerHf.setVisibility(View.VISIBLE);
         } else {
             viewerHf.setText("Archive: " + it.archiveState);
-            viewerHf.setVisibility(View.VISIBLE);
         }
-        viewerQuality.setText(it.hasHfArchive() ? "HF 高清拉取中…" : (it.pngAvailable ? "原图拉取中…" : "本地 WebP"));
+        viewerHf.setVisibility(View.VISIBLE);
+        boolean hqReady = store.hasHqFile(it);
+        viewerQuality.setText(hqReady ? "HQ 缓存加载中…" : (it.hasHfArchive() ? "HF 高清拉取中…" : (it.pngAvailable ? "原图拉取中…" : "本地 WebP")));
         viewerQuality.setTextColor(MUTED);
         styleViewerLike(it.marked);
-        viewerBox.setTranslationY(0f);
-        viewerLayer.setAlpha(0f);
-        viewerLayer.setVisibility(View.VISIBLE);
-        viewerLayer.animate().alpha(1f).setDuration(180).start();
 
-        // 1. Show local WebP immediately so viewer opens with 0ms latency
-        if (store.hasLocalFile(it)) {
+        // Capture source tile screen rect for shared-element hero transition
+        final int[] srcLoc = new int[2];
+        final int srcW, srcH;
+        final boolean hasHero = (srcCell != null && srcCell.getWidth() > 0 && srcCell.getHeight() > 0);
+        if (hasHero) {
+            srcCell.getLocationInWindow(srcLoc);
+            srcW = srcCell.getWidth();
+            srcH = srcCell.getHeight();
+        } else {
+            srcW = 0;
+            srcH = 0;
+        }
+
+        viewerLayer.setAlpha(1f);
+        viewerLayer.setVisibility(View.VISIBLE);
+        viewerScrim.setAlpha(0f);
+        viewerTopBar.setAlpha(0f);
+        viewerTopBar.setTranslationY(-dp(14));
+        viewerBottomArea.setAlpha(0f);
+        viewerBottomArea.setTranslationY(dp(20));
+
+        viewerImg.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                viewerImg.getViewTreeObserver().removeOnPreDrawListener(this);
+                int dstW = viewerImg.getWidth();
+                int dstH = viewerImg.getHeight();
+                if (hasHero && dstW > 0 && dstH > 0) {
+                    int[] dstLoc = new int[2];
+                    viewerImg.getLocationInWindow(dstLoc);
+                    // Compute fitted image rect inside viewerImg
+                    float ratio = Math.min(2.0f, Math.max(0.5f, it.ratio()));
+                    float fitW = dstW, fitH = dstW * ratio;
+                    if (fitH > dstH) {
+                        fitH = dstH;
+                        fitW = dstH / ratio;
+                    }
+                    float scale = Math.max(0.15f, Math.min(1f, Math.min(srcW / Math.max(1f, fitW), srcH / Math.max(1f, fitH))));
+                    float srcCx = srcLoc[0] + srcW * 0.5f;
+                    float srcCy = srcLoc[1] + srcH * 0.5f;
+                    float dstCx = dstLoc[0] + dstW * 0.5f;
+                    float dstCy = dstLoc[1] + dstH * 0.5f;
+
+                    viewerImg.setPivotX(dstW * 0.5f);
+                    viewerImg.setPivotY(dstH * 0.5f);
+                    viewerImg.setScaleX(scale);
+                    viewerImg.setScaleY(scale);
+                    viewerImg.setTranslationX(srcCx - dstCx);
+                    viewerImg.setTranslationY(srcCy - dstCy);
+                } else {
+                    viewerImg.setScaleX(0.9f);
+                    viewerImg.setScaleY(0.9f);
+                    viewerImg.setTranslationX(0f);
+                    viewerImg.setTranslationY(dp(16));
+                    viewerImg.setAlpha(0f);
+                }
+
+                viewerScrim.animate().alpha(1f).setDuration(175).setInterpolator(EASE_OUT).start();
+                viewerImg.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).alpha(1f)
+                        .setDuration(195).setInterpolator(EASE_OUT).withLayer().start();
+                viewerTopBar.animate().alpha(1f).translationY(0f)
+                        .setDuration(155).setStartDelay(25).setInterpolator(EASE_OUT).start();
+                viewerBottomArea.animate().alpha(1f).translationY(0f)
+                        .setDuration(165).setStartDelay(25).setInterpolator(EASE_OUT).start();
+                return true;
+            }
+        });
+
+        // 1. Upgrade to full local WebP only if HQ isn't already cached locally (saves wasted decode!)
+        if (!hqReady && store.hasLocalFile(it)) {
             decodePool.execute(() -> {
                 Bitmap full = store.decodeFull(it);
                 if (full != null) ui.post(() -> {
@@ -749,7 +911,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             });
         }
 
-        // 2. Automatically fetch HQ original from HuggingFace (or LAN .16 PNG if unarchived)
+        // 2. Automatically fetch HQ original from HuggingFace (or local HQ cache / LAN .16 PNG)
         hqFetcher.fetchAsync(it, sync.getServerUrl(), new HqFetcher.Callback() {
             @Override public void onStatus(String itemId, String statusText) {
                 ui.post(() -> {
@@ -766,6 +928,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                         viewerImg.setBitmapKeepZoom(bitmap);
                         viewerQuality.setText("✓ " + badgeText);
                         viewerQuality.setTextColor(0xFF5be3a0);
+                        viewerQuality.animate().cancel();
+                        viewerQuality.setScaleX(0.92f);
+                        viewerQuality.setScaleY(0.92f);
+                        viewerQuality.animate().scaleX(1f).scaleY(1f).setDuration(140).setInterpolator(SPRING_POP).start();
                     }
                 });
             }
@@ -782,28 +948,127 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void closeViewer() {
+        if (viewerClosing || viewerLayer.getVisibility() != View.VISIBLE) return;
+        viewerClosing = true;
         if (hqFetcher != null) hqFetcher.cancelAll();
-        viewerLayer.animate().alpha(0f).setDuration(160).withEndAction(() -> {
-            viewerLayer.setVisibility(View.GONE);
-            viewerImg.resetZoom();
-            viewerItem = null;
-        }).start();
+        viewerImg.resetZoom();
+
+        viewerTopBar.animate().cancel();
+        viewerBottomArea.animate().cancel();
+        viewerScrim.animate().cancel();
+        viewerImg.animate().cancel();
+
+        viewerTopBar.animate().alpha(0f).translationY(-dp(10)).setDuration(105).setInterpolator(EASE_IN).start();
+        viewerBottomArea.animate().alpha(0f).translationY(dp(14)).setDuration(105).setInterpolator(EASE_IN).start();
+        viewerScrim.animate().alpha(0f).setDuration(145).setInterpolator(EASE_IN).start();
+
+        boolean heroBack = false;
+        View sc = viewerSourceCell;
+        if (sc != null && sc.isAttachedToWindow() && sc.getWidth() > 0 && sc.getTag() instanceof CellHolder
+                && ((CellHolder) sc.getTag()).item == viewerItem && viewerImg.getWidth() > 0 && viewerImg.getHeight() > 0) {
+            int[] srcLoc = new int[2];
+            int[] dstLoc = new int[2];
+            sc.getLocationInWindow(srcLoc);
+            viewerImg.getLocationInWindow(dstLoc);
+            // Undo current translation to get resting center of viewerImg
+            float restCx = dstLoc[0] - viewerImg.getTranslationX() + viewerImg.getWidth() * 0.5f;
+            float restCy = dstLoc[1] - viewerImg.getTranslationY() + viewerImg.getHeight() * 0.5f;
+            float srcCx = srcLoc[0] + sc.getWidth() * 0.5f;
+            float srcCy = srcLoc[1] + sc.getHeight() * 0.5f;
+
+            float ratio = viewerItem != null ? Math.min(2.0f, Math.max(0.5f, viewerItem.ratio())) : 1.33f;
+            float fitW = viewerImg.getWidth(), fitH = fitW * ratio;
+            if (fitH > viewerImg.getHeight()) {
+                fitH = viewerImg.getHeight();
+                fitW = fitH / ratio;
+            }
+            float targetScale = Math.max(0.15f, Math.min(1f, Math.min(sc.getWidth() / Math.max(1f, fitW), sc.getHeight() / Math.max(1f, fitH))));
+            viewerImg.setPivotX(viewerImg.getWidth() * 0.5f);
+            viewerImg.setPivotY(viewerImg.getHeight() * 0.5f);
+            viewerImg.animate()
+                    .translationX(srcCx - restCx)
+                    .translationY(srcCy - restCy)
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .alpha(0.15f)
+                    .setDuration(155)
+                    .setInterpolator(EASE_IN)
+                    .withLayer()
+                    .withEndAction(this::finishCloseViewer)
+                    .start();
+            heroBack = true;
+        }
+        if (!heroBack) {
+            viewerImg.animate()
+                    .scaleX(0.88f).scaleY(0.88f)
+                    .translationY(viewerImg.getTranslationY() + dp(28))
+                    .alpha(0f)
+                    .setDuration(135)
+                    .setInterpolator(EASE_IN)
+                    .withLayer()
+                    .withEndAction(this::finishCloseViewer)
+                    .start();
+        }
+    }
+
+    private void finishCloseViewer() {
+        viewerLayer.setVisibility(View.GONE);
+        viewerImg.setTranslationX(0f);
+        viewerImg.setTranslationY(0f);
+        viewerImg.setScaleX(1f);
+        viewerImg.setScaleY(1f);
+        viewerImg.setAlpha(1f);
+        viewerImg.resetZoom();
+        viewerItem = null;
+        viewerSourceCell = null;
+        viewerClosing = false;
+    }
+
+    private void resetViewerDragTransform(boolean animate) {
+        if (animate) {
+            viewerImg.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(145).setInterpolator(EASE_OUT).start();
+            viewerScrim.animate().alpha(1f).setDuration(145).setInterpolator(EASE_OUT).start();
+            viewerTopBar.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
+            viewerBottomArea.animate().alpha(1f).setDuration(130).setInterpolator(EASE_OUT).start();
+        } else {
+            viewerImg.setTranslationX(0f);
+            viewerImg.setTranslationY(0f);
+            viewerImg.setScaleX(1f);
+            viewerImg.setScaleY(1f);
+            viewerScrim.setAlpha(1f);
+            viewerTopBar.setAlpha(1f);
+            viewerBottomArea.setAlpha(1f);
+        }
     }
 
     private boolean viewerDrag(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                dragX0 = ev.getRawX();
                 dragY0 = ev.getRawY();
                 dragging = true;
                 dragActive = false;
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (!dragging) break;
+                float dx = ev.getRawX() - dragX0;
                 float dy = ev.getRawY() - dragY0;
-                if (dy > dp(24)) dragActive = true;
+                if (!dragActive && dy > dp(18) && dy > Math.abs(dx) * 1.15f) {
+                    dragActive = true;
+                }
                 if (dragActive) {
-                    viewerBox.setTranslationY(Math.max(0f, dy));
-                    viewerLayer.setAlpha(Math.max(0.25f, 1f - Math.max(0f, dy) / dp(420)));
+                    float posDy = Math.max(0f, dy);
+                    float prog = Math.min(1f, posDy / dp(320));
+                    float sc = 1f - prog * 0.22f;
+                    viewerImg.setTranslationX(dx * 0.45f);
+                    viewerImg.setTranslationY(posDy);
+                    viewerImg.setScaleX(sc);
+                    viewerImg.setScaleY(sc);
+                    viewerScrim.setAlpha(Math.max(0.12f, 1f - prog * 0.85f));
+                    float chromeAlpha = Math.max(0f, 1f - posDy / dp(110));
+                    viewerTopBar.setAlpha(chromeAlpha);
+                    viewerBottomArea.setAlpha(chromeAlpha);
                     return true;
                 }
                 break;
@@ -811,13 +1076,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             case MotionEvent.ACTION_CANCEL:
                 if (dragActive) {
                     float dyEnd = ev.getRawY() - dragY0;
-                    if (dyEnd > dp(120)) closeViewer();
-                    else {
-                        viewerBox.animate().translationY(0f).setDuration(200).start();
-                        viewerLayer.animate().alpha(1f).setDuration(200).start();
-                    }
                     dragging = false;
                     dragActive = false;
+                    if (dyEnd > dp(90)) closeViewer();
+                    else resetViewerDragTransform(true);
                     return true;
                 }
                 dragging = false;
@@ -834,6 +1096,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         settingsLayer.setOnClickListener(v -> closeSettings());
 
         LinearLayout sheet = new LinearLayout(this);
+        settingsSheet = sheet;
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setBackground(rounded(SURFACE, 18));
         sheet.setPadding(dp(18), dp(16), dp(18), dp(22));
@@ -934,12 +1197,21 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private void openSettings() {
         updateStatusLine();
+        settingsLayer.animate().cancel();
+        settingsSheet.animate().cancel();
         settingsLayer.setAlpha(0f);
         settingsLayer.setVisibility(View.VISIBLE);
-        settingsLayer.animate().alpha(1f).setDuration(180).start();
+        settingsSheet.setTranslationY(dp(44));
+        settingsSheet.setAlpha(0.6f);
+        settingsLayer.animate().alpha(1f).setDuration(140).setInterpolator(EASE_OUT).start();
+        settingsSheet.animate().translationY(0f).alpha(1f).setDuration(165).setInterpolator(EASE_OUT).withLayer().start();
     }
 
     private void closeSettings() {
-        settingsLayer.animate().alpha(0f).setDuration(160).withEndAction(() -> settingsLayer.setVisibility(View.GONE)).start();
+        settingsLayer.animate().cancel();
+        settingsSheet.animate().cancel();
+        settingsSheet.animate().translationY(dp(36)).alpha(0f).setDuration(125).setInterpolator(EASE_IN).withLayer().start();
+        settingsLayer.animate().alpha(0f).setDuration(135).setInterpolator(EASE_IN)
+                .withEndAction(() -> settingsLayer.setVisibility(View.GONE)).start();
     }
 }

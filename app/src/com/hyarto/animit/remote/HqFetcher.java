@@ -182,7 +182,7 @@ final class HqFetcher {
         long lo = 0L, hi = meta.totalSize;
 
         boolean isPng = it.hfMember.toLowerCase().endsWith(".png");
-        int baseProbe = isPng ? (1024 * 1024) : (512 * 1024);
+        int baseProbe = isPng ? (1024 * 1024) : (384 * 1024);
 
         for (int iter = 0; iter < 8; iter++) {
             if (!it.id.equals(activeItemId)) return null;
@@ -358,7 +358,8 @@ final class HqFetcher {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
-            conn.setRequestProperty("User-Agent", "animit-remote/1.2");
+            conn.setRequestProperty("User-Agent", "animit-remote/1.3");
+            conn.setRequestProperty("Connection", "keep-alive");
             if (rangeHdr != null) conn.setRequestProperty("Range", rangeHdr);
             try {
                 int code = conn.getResponseCode();
