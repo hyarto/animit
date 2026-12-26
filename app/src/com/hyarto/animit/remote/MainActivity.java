@@ -62,6 +62,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
+    private final ExecutorService autoSaveExec = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean autoSaveRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
     private Drawable tilePlaceholder;
@@ -93,8 +95,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private int cols = 2;
     private boolean remoteOnline = false, remoteSyncing = false, remoteWorkerRunning = false;
     private boolean remotePrefEnabled = false;
+    private boolean autoSaveOnMark = true; // default ON
     private boolean batchExporting = false;
-    private String remoteTaskName = "", syncMsg = null;
+    private String remoteTaskName = "", syncMsg = null, autoSaveMsg = null;
 
     private FrameLayout rootFrame, settingsLayer, viewerLayer;
     private View viewerScrim;
@@ -111,7 +114,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
     private FeedItem viewerItem;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSaveInfoTv;
     private TextView[] hapticBtns;
     private float dragX0, dragY0, lastPaperTickY, lastPaperTickX;
     private long lastPaperTickMs;
@@ -138,6 +141,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         cols = Math.max(1, Math.min(3, prefs.getInt("cols", 2)));
         shuffled = prefs.getBoolean("shuffled", false);
         onlyKeepers = prefs.getBoolean("only_keepers", false); // default OFF
+        autoSaveOnMark = prefs.getBoolean("auto_save_on_mark", true); // default ON
         String url = prefs.getString("server_url", DEFAULT_SERVER_URL);
 
         store = new FeedStore(this);
@@ -163,6 +167,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         updateStatusLine();
         sync.registerWifiCallback();
         sync.syncNow(false);
+        if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
+            triggerAutoSaveQueue();
+        }
     }
 
     @Override protected void onResume() {
@@ -170,6 +177,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         ui.removeCallbacks(autoSyncTick);
         ui.postDelayed(autoSyncTick, 30000);
         sync.syncNow(false);
+        if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
+            triggerAutoSaveQueue();
+        }
     }
 
     @Override protected void onPause() {
@@ -182,6 +192,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         super.onDestroy();
         sync.unregisterWifiCallback();
         if (hqFetcher != null) hqFetcher.shutdown();
+        autoSaveExec.shutdownNow();
         decodePool.shutdownNow();
         store.shutdown();
     }
@@ -676,13 +687,15 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         String msg;
         if (syncMsg != null) {
             msg = syncMsg;
+        } else if (autoSaveMsg != null) {
+            msg = autoSaveMsg;
         } else if (remoteOnline) {
             msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB" + (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName);
         } else {
             msg = "Offline · " + n + " cached · " + mb + " MB";
         }
         statusTv.setText(msg);
-        if (remoteSyncing) statusDot.set(0xFFffc14d, true, 850);
+        if (remoteSyncing || autoSaveMsg != null) statusDot.set(0xFFffc14d, true, 850);
         else if (remoteOnline) statusDot.set(0xFF5be3a0, true, 2200);
         else statusDot.set(0xFFff5c5c, false, 1600);
         if (cacheBar != null) {
@@ -692,6 +705,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (workerBtn != null) {
             workerBtn.setText(remoteWorkerRunning ? "Stop .16 Worker" : "Start .16 Worker");
         }
+        updateAutoSaveUi();
     }
 
     // --------------------------------------------------------- SyncManager.Listener
@@ -731,6 +745,9 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             updateChipLabels();
         }
         updateStatusLine();
+        if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
+            triggerAutoSaveQueue();
+        }
     }
 
     @Override public void onPingInfo(JSONObject ping) {
@@ -890,6 +907,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (haptics != null) haptics.markSwitch(burstAnchor != null ? burstAnchor : viewerLike, next);
         store.setMarkedLocal(it.id, next, true);
         sync.pushMarkAsync(it.id, next);
+        if (next) {
+            if (autoSaveOnMark && !store.isExported(it.id)) {
+                store.enqueueAutoSave(it.id);
+                triggerAutoSaveQueue();
+            }
+        } else {
+            store.removeFromAutoSaveQueue(it.id);
+        }
         if (burstAnchor instanceof FrameLayout && next) {
             FrameLayout fl = (FrameLayout) burstAnchor;
             TextView pop = tv("♥", 36, ACCENT);
@@ -1562,6 +1587,27 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         cacheBtns.addView(resetSeenBtn);
         settingsBody.addView(cacheBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Auto-save HQ on Mark (default ON, persistent FIFO queue)
+        TextView ash = tv("Mark 后自动存图到相册（优先 HF 高清，失败回退缓存）", 12, MUTED);
+        ash.setPadding(0, dp(16), 0, dp(6));
+        settingsBody.addView(ash);
+        LinearLayout asRow = new LinearLayout(this);
+        asRow.setGravity(Gravity.CENTER_VERTICAL);
+        autoSaveBtn = pill("Mark 自动存原图: 开", SURFACE2, Color.WHITE, () -> {
+            autoSaveOnMark = !autoSaveOnMark;
+            prefs.edit().putBoolean("auto_save_on_mark", autoSaveOnMark).apply();
+            updateAutoSaveUi();
+            if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
+                triggerAutoSaveQueue();
+            }
+            Toast.makeText(this, autoSaveOnMark ? "已开启：Mark 后后台自动存高清原图" : "已关闭 Mark 自动存图", Toast.LENGTH_SHORT).show();
+        });
+        autoSaveInfoTv = tv("", 11.5f, MUTED);
+        addChip(asRow, autoSaveBtn);
+        asRow.addView(autoSaveInfoTv);
+        updateAutoSaveUi();
+        settingsBody.addView(asRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // Haptic strength level (LRA)
         TextView hh = tv("线性马达触感强度", 12, MUTED);
         hh.setPadding(0, dp(16), 0, dp(6));
@@ -1614,6 +1660,90 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         slp.bottomMargin = dp(8);
         settingsLayer.addView(sheet, slp);
         rootFrame.addView(settingsLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void updateAutoSaveUi() {
+        if (autoSaveBtn != null) {
+            autoSaveBtn.setText(autoSaveOnMark ? "Mark 自动存原图: 开" : "Mark 自动存原图: 关");
+            autoSaveBtn.setBackground(ripple(autoSaveOnMark ? rounded(0xFF059669, 20) : rounded(SURFACE2, 20), 20));
+            autoSaveBtn.setTextColor(autoSaveOnMark ? Color.WHITE : TEXT);
+        }
+        if (autoSaveInfoTv != null) {
+            int q = store.autoSaveQueueSize();
+            autoSaveInfoTv.setText(q > 0 ? ("队列待存 " + q + " 张") : "队列空闲");
+        }
+    }
+
+    private void triggerAutoSaveQueue() {
+        if (!autoSaveOnMark) return;
+        if (!autoSaveRunning.compareAndSet(false, true)) return;
+        autoSaveExec.execute(() -> {
+            int savedTotal = 0;
+            int savedHq = 0;
+            int savedFallback = 0;
+            try {
+                while (autoSaveOnMark) {
+                    List<String> snap = store.snapshotAutoSaveQueue();
+                    if (snap.isEmpty()) break;
+                    boolean madeProgress = false;
+                    for (int i = 0; i < snap.size() && autoSaveOnMark; i++) {
+                        String id = snap.get(i);
+                        FeedItem it = store.getById(id);
+                        if (it == null || !it.marked || store.isExported(id)) {
+                            store.removeFromAutoSaveQueue(id);
+                            madeProgress = true;
+                            continue;
+                        }
+                        int remaining = store.autoSaveQueueSize();
+                        final String progressStr = "后台存原图 (队列 " + remaining + ")…";
+                        ui.post(() -> {
+                            autoSaveMsg = progressStr;
+                            updateStatusLine();
+                        });
+
+                        // If currently open in viewer and still fetching HQ, wait briefly to reuse viewer's download
+                        if (viewerItem != null && id.equals(viewerItem.id) && !store.hasHqFile(it)) {
+                            for (int w = 0; w < 6 && !store.hasHqFile(it); w++) {
+                                try { Thread.sleep(250); } catch (InterruptedException ie) { return; }
+                            }
+                        }
+
+                        // 1. Try HF HQ (or LAN .16 PNG if unarchived)
+                        if (!store.hasHqFile(it)) {
+                            hqFetcher.ensureHqSync(it, sync.getServerUrl());
+                        }
+                        // 2. Save HQ to gallery if available, else fall back to cached WebP
+                        String savedKind = FeedStore.saveToGallery(MainActivity.this, store, it);
+                        if (savedKind != null) {
+                            store.markExported(it.id);
+                            store.removeFromAutoSaveQueue(id);
+                            savedTotal++;
+                            if (savedKind.startsWith("HQ")) savedHq++;
+                            else savedFallback++;
+                            madeProgress = true;
+                        }
+                    }
+                    if (!madeProgress) break; // Wait until next sync downloads missing local WebPs
+                }
+            } finally {
+                autoSaveRunning.set(false);
+                final int fTot = savedTotal, fHq = savedHq, fFb = savedFallback;
+                ui.post(() -> {
+                    autoSaveMsg = null;
+                    updateStatusLine();
+                    if (fTot > 0) {
+                        String detail = fFb > 0
+                                ? ("高清 " + fHq + " + 缓存 " + fFb)
+                                : ("全部高清 " + fHq + " 张");
+                        Toast.makeText(MainActivity.this, "已自动存入相册 " + fTot + " 张（" + detail + "）", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                // Re-check in case a new item was enqueued right as we exited
+                if (autoSaveOnMark && store.autoSaveQueueSize() > 0 && savedTotal > 0) {
+                    triggerAutoSaveQueue();
+                }
+            }
+        });
     }
 
     private void updateHapticButtons() {

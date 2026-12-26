@@ -44,12 +44,14 @@ final class FeedStore {
     private final File seenFile;
     private final File exportedFile;
     private final File shardOffsetsFile;
+    private final File autoSaveQueueFile;
 
     private final HashMap<String, FeedItem> byId = new HashMap<>();
     private final ArrayList<FeedItem> allItems = new ArrayList<>();
     private final HashMap<String, Boolean> pendingMarks = new HashMap<>();
     private final Set<String> seenIds = ConcurrentHashMap.newKeySet();
     private final Set<String> exportedIds = ConcurrentHashMap.newKeySet();
+    private final ArrayList<String> autoSaveQueue = new ArrayList<>();
     private final AtomicBoolean seenDirty = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, Long> localFileSizes = new ConcurrentHashMap<>();
     private final AtomicLong localBytesTotal = new AtomicLong(0L);
@@ -68,6 +70,7 @@ final class FeedStore {
         seenFile = new File(rootDir, "seen_ids.json");
         exportedFile = new File(rootDir, "exported_ids.json");
         shardOffsetsFile = new File(rootDir, "shard_offsets.json");
+        autoSaveQueueFile = new File(rootDir, "autosave_queue.json");
 
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(24 * 1024, maxKb / 4);
@@ -172,6 +175,19 @@ final class FeedStore {
             }
         } catch (Exception ignored) {
         }
+        autoSaveQueue.clear();
+        try {
+            if (autoSaveQueueFile.isFile()) {
+                JSONArray qarr = new JSONArray(readAll(autoSaveQueueFile));
+                for (int i = 0; i < qarr.length(); i++) {
+                    String qid = qarr.optString(i, "");
+                    if (!qid.isEmpty() && !exportedIds.contains(qid) && !autoSaveQueue.contains(qid)) {
+                        autoSaveQueue.add(qid);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
         sortNewestFirst();
     }
 
@@ -260,6 +276,48 @@ final class FeedStore {
             ioExec.execute(() -> {
                 try {
                     writeAtomic(pendingMarksFile, data);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    synchronized FeedItem getById(String id) {
+        return id != null ? byId.get(id) : null;
+    }
+
+    synchronized boolean enqueueAutoSave(String id) {
+        if (id == null || id.isEmpty() || exportedIds.contains(id)) return false;
+        if (autoSaveQueue.contains(id)) return false;
+        autoSaveQueue.add(id);
+        persistAutoSaveQueueLocked();
+        return true;
+    }
+
+    synchronized void removeFromAutoSaveQueue(String id) {
+        if (id == null || id.isEmpty()) return;
+        if (autoSaveQueue.remove(id)) {
+            persistAutoSaveQueueLocked();
+        }
+    }
+
+    synchronized List<String> snapshotAutoSaveQueue() {
+        return new ArrayList<>(autoSaveQueue);
+    }
+
+    synchronized int autoSaveQueueSize() {
+        return autoSaveQueue.size();
+    }
+
+    private void persistAutoSaveQueueLocked() {
+        final ArrayList<String> snap = new ArrayList<>(autoSaveQueue);
+        try {
+            ioExec.execute(() -> {
+                try {
+                    JSONArray arr = new JSONArray();
+                    for (String s : snap) arr.put(s);
+                    writeAtomic(autoSaveQueueFile, arr.toString().getBytes("UTF-8"));
                 } catch (Exception ignored) {
                 }
             });
