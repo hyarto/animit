@@ -62,8 +62,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
+    private final ExecutorService viewerDecodeExec = Executors.newSingleThreadExecutor();
     private final ExecutorService autoSaveExec = Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicBoolean autoSaveRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, chipStyleInit = false;
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
     private Drawable tilePlaceholder;
@@ -198,6 +200,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         sync.unregisterWifiCallback();
         if (hqFetcher != null) hqFetcher.shutdown();
         autoSaveExec.shutdownNow();
+        viewerDecodeExec.shutdownNow();
         decodePool.shutdownNow();
         store.shutdown();
     }
@@ -463,13 +466,20 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     private void updateChipLabels() {
         modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed (" + store.unseenLocalCount() + ")");
-        modeChip.setBackground(ripple(onlyMarked ? rounded(0xFFd63384, 20) : gradient(20, ACCENT, ACCENT2), 20));
+        if (!chipStyleInit || lastModeChipMarked != onlyMarked) {
+            modeChip.setBackground(ripple(onlyMarked ? rounded(0xFFd63384, 20) : gradient(20, ACCENT, ACCENT2), 20));
+            lastModeChipMarked = onlyMarked;
+        }
         if (keeperChip != null) {
             keeperChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
             keeperChip.setText(onlyKeepers ? "★ 仅精选" : "★ 精选");
-            keeperChip.setBackground(ripple(onlyKeepers ? rounded(0xFFb45309, 20) : rounded(SURFACE2, 20), 20));
-            keeperChip.setTextColor(onlyKeepers ? Color.WHITE : TEXT);
+            if (!chipStyleInit || lastKeeperChipOn != onlyKeepers) {
+                keeperChip.setBackground(ripple(onlyKeepers ? rounded(0xFFb45309, 20) : rounded(SURFACE2, 20), 20));
+                keeperChip.setTextColor(onlyKeepers ? Color.WHITE : TEXT);
+                lastKeeperChipOn = onlyKeepers;
+            }
         }
+        chipStyleInit = true;
         orderChip.setText(shuffled ? "Shuffle" : "Oldest");
         layoutBtn.setText("x" + cols);
         if (clearSeenChip != null) {
@@ -757,23 +767,40 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private void applyDataUpdate() {
         if (onlyMarked || displayItems.isEmpty()) {
             rebuildDisplay();
-        } else {
-            List<FeedItem> incoming = store.listNewUnseenTail(displayedIds, onlyKeepers);
-            if (!incoming.isEmpty()) {
-                for (FeedItem it : incoming) {
-                    displayItems.add(it);
-                    displayedIds.add(it.id);
+            updateStatusLine();
+            if (autoSaveOnMark && store.autoSaveQueueSize() > 0) triggerAutoSaveQueue();
+            return;
+        }
+        // Compute unseen tail off the UI thread so large item lists never stall scrolling!
+        final HashSet<String> snapDisplayed = new HashSet<>(displayedIds);
+        final boolean keepFilter = onlyKeepers;
+        decodePool.execute(() -> {
+            final List<FeedItem> incoming = store.listNewUnseenTail(snapDisplayed, keepFilter);
+            ui.post(() -> {
+                if (onlyMarked || keepFilter != onlyKeepers) return;
+                if (!incoming.isEmpty()) {
+                    if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                        pendingDataRefresh = true;
+                        return;
+                    }
+                    boolean addedAny = false;
+                    for (FeedItem it : incoming) {
+                        if (displayedIds.add(it.id)) {
+                            displayItems.add(it);
+                            addedAny = true;
+                        }
+                    }
+                    if (addedAny) {
+                        emptyHint.setVisibility(View.GONE);
+                        rebuildRows();
+                        adapter.notifyDataSetChanged();
+                    }
                 }
-                emptyHint.setVisibility(View.GONE);
-                rebuildRows();
-                adapter.notifyDataSetChanged();
-            }
-            updateChipLabels();
-        }
-        updateStatusLine();
-        if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
-            triggerAutoSaveQueue();
-        }
+                updateChipLabels();
+                updateStatusLine();
+                if (autoSaveOnMark && store.autoSaveQueueSize() > 0) triggerAutoSaveQueue();
+            });
+        });
     }
 
     @Override public void onPingInfo(JSONObject ping) {
@@ -791,6 +818,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         ImageView iv;
         TextView heart;
         FeedItem item;
+        int itemIndex = -1;
     }
 
     private final class FeedAdapter extends BaseAdapter {
@@ -876,6 +904,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
                 FeedItem it = displayItems.get(idx);
                 holder.item = it;
+                holder.itemIndex = idx;
                 heart.setVisibility(it.marked ? View.VISIBLE : View.GONE);
 
                 int tileW = quantizeWidth(wPx);
@@ -1118,7 +1147,11 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         store.markSeen(it.id);
         store.flushSeenAsync();
         viewerItem = it;
-        viewerIndex = displayItems.indexOf(it);
+        if (srcCell != null && srcCell.getTag() instanceof CellHolder && ((CellHolder) srcCell.getTag()).item == it) {
+            viewerIndex = ((CellHolder) srcCell.getTag()).itemIndex;
+        } else if (viewerIndex < 0 || viewerIndex >= displayItems.size() || displayItems.get(viewerIndex) != it) {
+            viewerIndex = displayItems.indexOf(it);
+        }
 
         Bitmap instantBmp = extractThumbBitmap(it, srcCell);
         if (instantBmp != null) {
@@ -1142,9 +1175,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         viewerQuality.setTextColor(MUTED);
         styleViewerLike(it.marked);
 
-        // 1. Upgrade to full local WebP if HQ isn't cached yet
+        // 1. Upgrade to full local WebP on dedicated viewer thread (never blocked by grid prefetch!)
         if (!hqReady && store.hasLocalFile(it)) {
-            decodePool.execute(() -> {
+            viewerDecodeExec.execute(() -> {
+                if (viewerItem != it) return;
                 Bitmap full = store.decodeFull(it);
                 if (full != null) ui.post(() -> {
                     if (viewerItem == it && !store.hasHqFile(it)) {
@@ -1726,7 +1760,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (clearFailedBtn != null) {
             clearFailedBtn.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
         }
-        if (autoSaveFailedListTv != null) {
+        if (autoSaveFailedListTv != null && settingsLayer != null && settingsLayer.getVisibility() == View.VISIBLE) {
             if (fc == 0) {
                 autoSaveFailedListTv.setVisibility(View.GONE);
             } else {
@@ -1884,6 +1918,10 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void openSettings() {
+        settingsLayer.animate().cancel();
+        settingsSheet.animate().cancel();
+        settingsLayer.setAlpha(0f);
+        settingsLayer.setVisibility(View.VISIBLE);
         updateStatusLine();
         updateHapticButtons();
         updatePrefButton();
@@ -1893,10 +1931,6 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 updatePrefButton();
             }
         }));
-        settingsLayer.animate().cancel();
-        settingsSheet.animate().cancel();
-        settingsLayer.setAlpha(0f);
-        settingsLayer.setVisibility(View.VISIBLE);
         settingsSheet.setTranslationY(dp(44));
         settingsSheet.setAlpha(0.6f);
         settingsLayer.animate().alpha(1f).setDuration(140).setInterpolator(EASE_OUT).start();

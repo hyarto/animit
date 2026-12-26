@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class FeedStore {
@@ -55,8 +56,14 @@ final class FeedStore {
     private final ArrayList<String> autoSaveQueue = new ArrayList<>();
     private final HashMap<String, String> autoSaveFailed = new HashMap<>(); // itemId -> reason
     private final AtomicBoolean seenDirty = new AtomicBoolean(false);
+    private final AtomicBoolean indexSavePending = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, Long> localFileSizes = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> hqFileNames = new ConcurrentHashMap<>(); // itemId -> filename
     private final AtomicLong localBytesTotal = new AtomicLong(0L);
+    private final AtomicInteger cachedMarkedCount = new AtomicInteger(0);
+    private final AtomicInteger cachedUnseenCount = new AtomicInteger(0);
+    private final AtomicInteger cachedQueueSize = new AtomicInteger(0);
+    private final AtomicInteger cachedFailedSize = new AtomicInteger(0);
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private final LruCache<String, Bitmap> bmpCache;
 
@@ -116,6 +123,7 @@ final class FeedStore {
         seenDirty.set(false);
         localFileSizes.clear();
         localBytesTotal.set(0L);
+        hqFileNames.clear();
         try {
             File[] files = webpDir.listFiles();
             if (files != null) {
@@ -131,6 +139,20 @@ final class FeedStore {
                     }
                 }
                 localBytesTotal.set(total);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            File[] hqFiles = hqDir.listFiles();
+            if (hqFiles != null) {
+                for (File f : hqFiles) {
+                    if (!f.isFile() || f.length() <= 0L) continue;
+                    String nm = f.getName();
+                    if (nm.endsWith(".png") || nm.endsWith(".webp")) {
+                        String id = nm.substring(0, nm.lastIndexOf('.'));
+                        if (!id.isEmpty()) hqFileNames.put(id, nm);
+                    }
+                }
             }
         } catch (Exception ignored) {
         }
@@ -205,6 +227,19 @@ final class FeedStore {
         } catch (Exception ignored) {
         }
         sortNewestFirst();
+        recomputeCountersLocked();
+    }
+
+    private void recomputeCountersLocked() {
+        int m = 0, u = 0;
+        for (FeedItem it : allItems) {
+            if (it.marked) m++;
+            if (hasLocalFile(it) && !seenIds.contains(it.id)) u++;
+        }
+        cachedMarkedCount.set(m);
+        cachedUnseenCount.set(u);
+        cachedQueueSize.set(autoSaveQueue.size());
+        cachedFailedSize.set(autoSaveFailed.size());
     }
 
     boolean isSeen(String id) {
@@ -215,6 +250,8 @@ final class FeedStore {
         if (id == null || id.isEmpty()) return false;
         if (seenIds.add(id)) {
             seenDirty.set(true);
+            int cur = cachedUnseenCount.get();
+            if (cur > 0) cachedUnseenCount.compareAndSet(cur, cur - 1);
             return true;
         }
         return false;
@@ -251,14 +288,13 @@ final class FeedStore {
         seenIds.clear();
         seenDirty.set(true);
         flushSeenAsync();
+        synchronized (this) {
+            recomputeCountersLocked();
+        }
     }
 
-    synchronized int unseenLocalCount() {
-        int c = 0;
-        for (FeedItem it : allItems) {
-            if (hasLocalFile(it) && !seenIds.contains(it.id)) c++;
-        }
-        return c;
+    int unseenLocalCount() {
+        return Math.max(0, cachedUnseenCount.get());
     }
 
     int seenCount() {
@@ -269,29 +305,42 @@ final class FeedStore {
         Collections.sort(allItems, (a, b) -> Long.compare(b.seq, a.seq));
     }
 
-    synchronized void saveIndex() {
+    /**
+     * Non-blocking coalesced index save: NEVER builds giant JSON on caller/UI thread
+     * and NEVER holds FeedStore monitor while serializing 10k+ items.
+     */
+    void saveIndex() {
+        if (!indexSavePending.compareAndSet(false, true)) return;
         try {
-            JSONArray arr = new JSONArray();
-            for (FeedItem it : allItems) arr.put(it.toJson());
-            final byte[] data = arr.toString().getBytes("UTF-8");
             ioExec.execute(() -> {
+                indexSavePending.set(false);
+                final ArrayList<FeedItem> snap;
+                synchronized (FeedStore.this) {
+                    snap = new ArrayList<>(allItems);
+                }
                 try {
-                    writeAtomic(indexFile, data);
+                    JSONArray arr = new JSONArray();
+                    for (FeedItem it : snap) arr.put(it.toJson());
+                    writeAtomic(indexFile, arr.toString().getBytes("UTF-8"));
                 } catch (Exception ignored) {
                 }
             });
         } catch (Exception ignored) {
+            indexSavePending.set(false);
         }
     }
 
     private void savePendingMarks() {
+        final HashMap<String, Boolean> snap;
+        synchronized (this) {
+            snap = new HashMap<>(pendingMarks);
+        }
         try {
-            JSONObject o = new JSONObject();
-            for (Map.Entry<String, Boolean> e : pendingMarks.entrySet()) o.put(e.getKey(), e.getValue());
-            final byte[] data = o.toString().getBytes("UTF-8");
             ioExec.execute(() -> {
                 try {
-                    writeAtomic(pendingMarksFile, data);
+                    JSONObject o = new JSONObject();
+                    for (Map.Entry<String, Boolean> e : snap.entrySet()) o.put(e.getKey(), e.getValue());
+                    writeAtomic(pendingMarksFile, o.toString().getBytes("UTF-8"));
                 } catch (Exception ignored) {
                 }
             });
@@ -312,6 +361,7 @@ final class FeedStore {
         if (!forceRetry && exportedIds.contains(id)) return false;
         if (autoSaveQueue.contains(id)) return false;
         autoSaveQueue.add(id);
+        cachedQueueSize.set(autoSaveQueue.size());
         persistAutoSaveQueueLocked();
         return true;
     }
@@ -319,6 +369,7 @@ final class FeedStore {
     synchronized void removeFromAutoSaveQueue(String id) {
         if (id == null || id.isEmpty()) return;
         if (autoSaveQueue.remove(id)) {
+            cachedQueueSize.set(autoSaveQueue.size());
             persistAutoSaveQueueLocked();
         }
     }
@@ -326,12 +377,14 @@ final class FeedStore {
     synchronized void recordAutoSaveFailed(String id, String reason) {
         if (id == null || id.isEmpty()) return;
         autoSaveFailed.put(id, reason != null && !reason.isEmpty() ? reason : "拉取失败");
+        cachedFailedSize.set(autoSaveFailed.size());
         persistAutoSaveFailedLocked();
     }
 
     synchronized void clearAutoSaveFailed(String id) {
         if (id == null || id.isEmpty()) return;
         if (autoSaveFailed.remove(id) != null) {
+            cachedFailedSize.set(autoSaveFailed.size());
             persistAutoSaveFailedLocked();
         }
     }
@@ -339,12 +392,13 @@ final class FeedStore {
     synchronized void clearAllAutoSaveFailed() {
         if (!autoSaveFailed.isEmpty()) {
             autoSaveFailed.clear();
+            cachedFailedSize.set(0);
             persistAutoSaveFailedLocked();
         }
     }
 
-    synchronized int autoSaveFailedCount() {
-        return autoSaveFailed.size();
+    int autoSaveFailedCount() {
+        return cachedFailedSize.get();
     }
 
     synchronized Map<String, String> snapshotAutoSaveFailed() {
@@ -364,6 +418,8 @@ final class FeedStore {
                 added++;
             }
         }
+        cachedQueueSize.set(autoSaveQueue.size());
+        cachedFailedSize.set(autoSaveFailed.size());
         if (added > 0) persistAutoSaveQueueLocked();
         persistAutoSaveFailedLocked();
         return added;
@@ -388,8 +444,8 @@ final class FeedStore {
         return new ArrayList<>(autoSaveQueue);
     }
 
-    synchronized int autoSaveQueueSize() {
-        return autoSaveQueue.size();
+    int autoSaveQueueSize() {
+        return cachedQueueSize.get();
     }
 
     private void persistAutoSaveQueueLocked() {
@@ -523,12 +579,16 @@ final class FeedStore {
 
     synchronized void finalizeSortAndSave() {
         sortNewestFirst();
+        recomputeCountersLocked();
         saveIndex();
     }
 
     synchronized void setMarkedLocal(String id, boolean marked, boolean queueSync) {
         FeedItem it = byId.get(id);
-        if (it != null) it.marked = marked;
+        if (it != null && it.marked != marked) {
+            it.marked = marked;
+            cachedMarkedCount.addAndGet(marked ? 1 : -1);
+        }
         if (queueSync) {
             pendingMarks.put(id, marked);
             savePendingMarks();
@@ -585,10 +645,8 @@ final class FeedStore {
         return localFileSizes.size();
     }
 
-    synchronized int markedCount() {
-        int c = 0;
-        for (FeedItem it : allItems) if (it.marked) c++;
-        return c;
+    int markedCount() {
+        return Math.max(0, cachedMarkedCount.get());
     }
 
     long localBytes() {
@@ -621,7 +679,10 @@ final class FeedStore {
                 }
             }
         }
-        if (removed > 0) saveIndex();
+        if (removed > 0) {
+            recomputeCountersLocked();
+            saveIndex();
+        }
         return removed;
     }
 
@@ -636,6 +697,7 @@ final class FeedStore {
             }
         }
         bmpCache.evictAll();
+        recomputeCountersLocked();
         saveIndex();
         return removed;
     }
@@ -674,23 +736,28 @@ final class FeedStore {
 
     File hqFileFor(FeedItem item) {
         if (item == null || item.id == null || item.id.isEmpty()) return null;
-        File png = new File(hqDir, item.id + ".png");
-        if (png.isFile() && png.length() > 0) return png;
-        File webp = new File(hqDir, item.id + ".webp");
-        if (webp.isFile() && webp.length() > 0) return webp;
+        String nm = hqFileNames.get(item.id);
+        if (nm != null) {
+            File f = new File(hqDir, nm);
+            if (f.isFile() && f.length() > 0) return f;
+            hqFileNames.remove(item.id, nm);
+        }
         return null;
     }
 
+    /** O(1) lock-free RAM check (zero disk stat() syscalls on UI thread!). */
     boolean hasHqFile(FeedItem item) {
-        return hqFileFor(item) != null;
+        return item != null && item.id != null && hqFileNames.containsKey(item.id);
     }
 
     File saveHqBytes(FeedItem item, byte[] data) {
         if (item == null || item.id == null || data == null || data.length < 16) return null;
         boolean isPng = (data[0] == (byte) 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47);
-        File dst = new File(hqDir, item.id + (isPng ? ".png" : ".webp"));
+        String nm = item.id + (isPng ? ".png" : ".webp");
+        File dst = new File(hqDir, nm);
         try {
             writeAtomic(dst, data);
+            hqFileNames.put(item.id, nm);
             ioExec.execute(this::pruneHqCache);
             return dst;
         } catch (Exception ignored) {
@@ -715,7 +782,12 @@ final class FeedStore {
             for (File f : list) {
                 if (total <= MAX_HQ_CACHE_BYTES) break;
                 long len = f.length();
-                if (f.delete()) total -= len;
+                if (f.delete()) {
+                    total -= len;
+                    String nm = f.getName();
+                    int dot = nm.lastIndexOf('.');
+                    if (dot > 0) hqFileNames.remove(nm.substring(0, dot), nm);
+                }
             }
         } catch (Exception ignored) {
         }
