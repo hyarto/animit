@@ -98,6 +98,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private boolean remoteOnline = false, remoteSyncing = false, remoteWorkerRunning = false;
     private boolean remotePrefEnabled = false;
     private boolean autoSaveOnMark = true; // default ON
+    private boolean autoSrOnMark = true; // default ON (PiSA-SR 2x via Box #5 .18)
+    private String srServerUrl = SrClient.DEFAULT_SR_URL;
     private boolean batchExporting = false;
     private String remoteTaskName = "", syncMsg = null, autoSaveMsg = null;
 
@@ -116,7 +118,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
     private FeedItem viewerItem;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
     private final Runnable clearDoneStatusTick = () -> {
         autoSaveDoneMsg = null;
         updateStatusLine();
@@ -149,6 +151,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         shuffled = prefs.getBoolean("shuffled", false);
         onlyKeepers = prefs.getBoolean("only_keepers", false); // default OFF
         autoSaveOnMark = prefs.getBoolean("auto_save_on_mark", true); // default ON
+        autoSrOnMark = prefs.getBoolean("auto_sr_on_mark", true); // default ON
+        srServerUrl = SrClient.normUrl(prefs.getString("sr_server_url", SrClient.DEFAULT_SR_URL));
         String url = prefs.getString("server_url", DEFAULT_SERVER_URL);
 
         store = new FeedStore(this);
@@ -1649,12 +1653,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         settingsBody.addView(cacheBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Auto-save HQ on Mark (default ON, persistent FIFO queue + failed retry log)
-        TextView ash = tv("Mark 后自动存图到相册（优先 HF 高清，失败记录并可一键重试）", 12, MUTED);
+        TextView ash = tv("Mark 后自动超分 & 存相册（优先 HF 高清 → Box #5 2×超分，失败可一键重试）", 12, MUTED);
         ash.setPadding(0, dp(16), 0, dp(6));
         settingsBody.addView(ash);
         LinearLayout asRow = new LinearLayout(this);
         asRow.setGravity(Gravity.CENTER_VERTICAL);
-        autoSaveBtn = pill("Mark 自动存原图: 开", SURFACE2, Color.WHITE, () -> {
+        autoSaveBtn = pill("自动存图: 开", SURFACE2, Color.WHITE, () -> {
             autoSaveOnMark = !autoSaveOnMark;
             prefs.edit().putBoolean("auto_save_on_mark", autoSaveOnMark).apply();
             updateAutoSaveUi();
@@ -1662,10 +1666,44 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 triggerAutoSaveQueue(false);
             }
         });
-        autoSaveInfoTv = tv("", 11.5f, MUTED);
+        autoSrBtn = pill("自动 2×超分: 开", SURFACE2, Color.WHITE, () -> {
+            autoSrOnMark = !autoSrOnMark;
+            prefs.edit().putBoolean("auto_sr_on_mark", autoSrOnMark).apply();
+            updateAutoSaveUi();
+        });
         addChip(asRow, autoSaveBtn);
-        asRow.addView(autoSaveInfoTv);
+        asRow.addView(autoSrBtn);
         settingsBody.addView(asRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        autoSaveInfoTv = tv("", 11.5f, MUTED);
+        autoSaveInfoTv.setPadding(dp(2), dp(5), dp(2), dp(2));
+        settingsBody.addView(autoSaveInfoTv);
+
+        // SR Server URL (Box #5 .18 PiSA-SR)
+        TextView srh = tv("SR 超分服务地址 (Box #5 .18)", 11.5f, MUTED);
+        srh.setPadding(0, dp(8), 0, dp(4));
+        settingsBody.addView(srh);
+        LinearLayout srUrlRow = new LinearLayout(this);
+        srUrlRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText srUrlIn = new EditText(this);
+        srUrlIn.setText(srServerUrl);
+        srUrlIn.setTextColor(TEXT);
+        srUrlIn.setTextSize(13f);
+        srUrlIn.setSingleLine(true);
+        srUrlIn.setBackground(rounded(SURFACE2, 10));
+        srUrlIn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        srlp.rightMargin = dp(8);
+        srUrlRow.addView(srUrlIn, srlp);
+        TextView srSaveBtn = pill("保存/测速", SURFACE2, TEXT, () -> {
+            srServerUrl = SrClient.normUrl(srUrlIn.getText().toString());
+            srUrlIn.setText(srServerUrl);
+            prefs.edit().putString("sr_server_url", srServerUrl).apply();
+            SrClient.checkHealthAsync(srServerUrl, (ok, msg) -> ui.post(() ->
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show()
+            ));
+        });
+        srUrlRow.addView(srSaveBtn);
+        settingsBody.addView(srUrlRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout failBtns = new LinearLayout(this);
         failBtns.setPadding(0, dp(6), 0, 0);
@@ -1743,9 +1781,14 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         int q = store.autoSaveQueueSize();
         int fc = store.autoSaveFailedCount();
         if (autoSaveBtn != null) {
-            autoSaveBtn.setText(autoSaveOnMark ? "Mark 自动存原图: 开" : "Mark 自动存原图: 关");
+            autoSaveBtn.setText(autoSaveOnMark ? "自动存图: 开" : "自动存图: 关");
             autoSaveBtn.setBackground(ripple(autoSaveOnMark ? rounded(0xFF059669, 20) : rounded(SURFACE2, 20), 20));
             autoSaveBtn.setTextColor(autoSaveOnMark ? Color.WHITE : TEXT);
+        }
+        if (autoSrBtn != null) {
+            autoSrBtn.setText(autoSrOnMark ? "自动 2×超分: 开" : "自动 2×超分: 关");
+            autoSrBtn.setBackground(ripple(autoSrOnMark ? gradient(20, ACCENT, ACCENT2) : rounded(SURFACE2, 20), 20));
+            autoSrBtn.setTextColor(autoSrOnMark ? Color.WHITE : TEXT);
         }
         if (autoSaveInfoTv != null) {
             if (q > 0 && fc > 0) autoSaveInfoTv.setText("队列 " + q + " · 失败 " + fc);
@@ -1792,6 +1835,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (!autoSaveOnMark && !allowRetryWhenOff) return;
         if (!autoSaveRunning.compareAndSet(false, true)) return;
         autoSaveExec.execute(() -> {
+            int savedSr = 0;
             int savedHq = 0;
             int savedFallback = 0;
             int failedCount = 0;
@@ -1837,7 +1881,57 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                             hadHq = hqFetcher.ensureHqSync(it, sync.getServerUrl());
                         }
 
-                        // 2. Save to gallery: HQ if obtained, else fall back to cached WebP (and log for HQ retry)
+                        // 2. If Auto-SR is ON, send best source (HQ PNG or cached WebP) to Box #5 (.18) PiSA-SR 2x and save PNG to Gallery
+                        if (autoSrOnMark) {
+                            java.io.File srcFile = hadHq ? store.hqFileFor(it) : store.fileFor(it);
+                            if (srcFile != null && srcFile.isFile()) {
+                                final String srProg = "后台 2×超分 (队列 " + remaining + ")…";
+                                ui.post(() -> {
+                                    autoSaveMsg = srProg;
+                                    updateStatusLine();
+                                });
+                                byte[] srPng = SrClient.upscale2xSync(srServerUrl, srcFile);
+                                if (srPng != null) {
+                                    String srSaved = FeedStore.saveBytesToGallery(MainActivity.this, it, srPng, "_sr2x", ".png", "image/png");
+                                    if (srSaved != null) {
+                                        store.markExported(it.id);
+                                        store.clearAutoSaveFailed(id);
+                                        store.removeFromAutoSaveQueue(id);
+                                        savedSr++;
+                                        madeProgress = true;
+                                        continue;
+                                    } else {
+                                        store.recordAutoSaveFailed(id, "超分图写入相册失败");
+                                        store.removeFromAutoSaveQueue(id);
+                                        failedCount++;
+                                        madeProgress = true;
+                                        continue;
+                                    }
+                                } else {
+                                    boolean alreadyExportedFallback = store.isExported(id);
+                                    if (!alreadyExportedFallback) {
+                                        String fbKind = FeedStore.saveToGallery(MainActivity.this, store, it);
+                                        if (fbKind != null) {
+                                            store.markExported(it.id);
+                                            savedFallback++;
+                                        }
+                                    }
+                                    store.recordAutoSaveFailed(id, hadHq ? "2×超分未连上(已先存原图)" : "2×超分未连上(已先存缓存)");
+                                    store.removeFromAutoSaveQueue(id);
+                                    failedCount++;
+                                    madeProgress = true;
+                                    continue;
+                                }
+                            } else {
+                                store.recordAutoSaveFailed(id, "原图与缓存均不可用");
+                                store.removeFromAutoSaveQueue(id);
+                                failedCount++;
+                                madeProgress = true;
+                                continue;
+                            }
+                        }
+
+                        // 3. Non-SR mode: save HQ if obtained, else fall back to cached WebP (and log for HQ retry)
                         if (hadHq) {
                             String savedKind = FeedStore.saveToGallery(MainActivity.this, store, it);
                             if (savedKind != null) {
@@ -1853,7 +1947,6 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                                 madeProgress = true;
                             }
                         } else {
-                            // HQ unavailable right now: if not already exported as fallback, save cached WebP so user never loses it
                             boolean alreadyExportedFallback = store.isExported(id);
                             String fbKind = alreadyExportedFallback ? "WebP" : FeedStore.saveToGallery(MainActivity.this, store, it);
                             if (fbKind != null) {
@@ -1876,16 +1969,18 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 }
             } finally {
                 autoSaveRunning.set(false);
-                final int fHq = savedHq, fFb = savedFallback, fFail = failedCount;
+                final int fSr = savedSr, fHq = savedHq, fFb = savedFallback, fFail = failedCount;
                 ui.post(() -> {
                     autoSaveMsg = null;
-                    if (fHq > 0 || fFb > 0 || fFail > 0) {
+                    if (fSr > 0 || fHq > 0 || fFb > 0 || fFail > 0) {
                         if (fFail == 0) {
-                            autoSaveDoneMsg = "✓ 已自动存高清 " + fHq + " 张";
+                            autoSaveDoneMsg = fSr > 0 ? ("✓ 已 2×超分存图 " + fSr + " 张") : ("✓ 已自动存高清 " + fHq + " 张");
+                        } else if (fSr > 0) {
+                            autoSaveDoneMsg = "已超分 " + fSr + " · 待重试 " + store.autoSaveFailedCount();
                         } else if (fHq > 0) {
                             autoSaveDoneMsg = "已存高清 " + fHq + " · 待重试 " + store.autoSaveFailedCount();
                         } else {
-                            autoSaveDoneMsg = "已存缓存 " + fFb + " · 高清待重试 " + store.autoSaveFailedCount();
+                            autoSaveDoneMsg = "已先存底图 " + fFb + " · 待重试 " + store.autoSaveFailedCount();
                         }
                         ui.removeCallbacks(clearDoneStatusTick);
                         ui.postDelayed(clearDoneStatusTick, 4500);
@@ -1893,7 +1988,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                     updateChipLabels();
                     updateStatusLine();
                 });
-                if (autoSaveOnMark && store.autoSaveQueueSize() > 0 && (savedHq + savedFallback + failedCount) > 0) {
+                if (autoSaveOnMark && store.autoSaveQueueSize() > 0 && (savedSr + savedHq + savedFallback + failedCount) > 0) {
                     triggerAutoSaveQueue(false);
                 }
             }

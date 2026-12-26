@@ -845,6 +845,24 @@ final class FeedStore {
         }
     }
 
+    static String saveBytesToGallery(Context ctx, FeedItem item, byte[] data, String suffix, String ext, String mime) {
+        if (data == null || data.length == 0) return null;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + suffix + ext);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
+            Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return null;
+            try (OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                out.write(data);
+            }
+            return "SR 2x PNG";
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private static String readAll(File f) throws Exception {
         try (FileInputStream in = new FileInputStream(f); ByteArrayOutputStream bo = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
