@@ -107,14 +107,19 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private boolean viewerClosing = false, viewerChromeHidden = false;
     private ListView list;
     private FeedAdapter adapter;
-    private TextView statusTv, modeChip, keeperChip, orderChip, layoutBtn, clearSeenChip, exportMarkedChip, emptyHint;
+    private TextView statusTv, modeChip, keeperChip, orderChip, layoutBtn, clearSeenChip, exportMarkedChip, retrySaveChip, emptyHint;
     private PulseDot statusDot;
     private LinearLayout settingsBody, viewerBox;
     private ZoomImageView viewerImg;
     private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
     private FeedItem viewerItem;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSaveInfoTv;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
+    private final Runnable clearDoneStatusTick = () -> {
+        autoSaveDoneMsg = null;
+        updateStatusLine();
+    };
+    private String autoSaveDoneMsg = null;
     private TextView[] hapticBtns;
     private float dragX0, dragY0, lastPaperTickY, lastPaperTickX;
     private long lastPaperTickMs;
@@ -385,6 +390,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             updateStatusLine();
         });
         exportMarkedChip = pill("↓ 导出高清", SURFACE2, 0xFF5be3a0, this::startBatchExportMarked);
+        retrySaveChip = pill("↻ 重试存图", 0xFF7c2d12, 0xFFfde68a, this::retryFailedAutoSaves);
 
         addChip(chips, modeChip);
         addChip(chips, keeperChip);
@@ -392,6 +398,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         addChip(chips, layoutBtn);
         addChip(chips, clearSeenChip);
         addChip(chips, exportMarkedChip);
+        addChip(chips, retrySaveChip);
         hsv.addView(chips);
         header.addView(hsv);
         main.addView(header);
@@ -471,6 +478,20 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         if (exportMarkedChip != null) {
             exportMarkedChip.setVisibility(onlyMarked ? View.VISIBLE : View.GONE);
             exportMarkedChip.setText(batchExporting ? "导出中…" : "↓ 导出高清");
+        }
+        if (retrySaveChip != null) {
+            int fc = store.autoSaveFailedCount();
+            retrySaveChip.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
+            if (fc > 0) retrySaveChip.setText("↻ 重试存图 (" + fc + ")");
+        }
+    }
+
+    private void retryFailedAutoSaves() {
+        int n = store.retryAllAutoSaveFailed();
+        updateChipLabels();
+        updateAutoSaveUi();
+        if (n > 0) {
+            triggerAutoSaveQueue(true);
         }
     }
 
@@ -684,18 +705,23 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private void updateStatusLine() {
         int n = store.localCount();
         long mb = store.localBytes() / (1024L * 1024L);
+        int failCnt = store.autoSaveFailedCount();
         String msg;
         if (syncMsg != null) {
             msg = syncMsg;
         } else if (autoSaveMsg != null) {
             msg = autoSaveMsg;
+        } else if (autoSaveDoneMsg != null) {
+            msg = autoSaveDoneMsg;
         } else if (remoteOnline) {
-            msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB" + (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName);
+            msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB"
+                    + (failCnt > 0 ? (" · 存图待重试 " + failCnt) : (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName));
         } else {
-            msg = "Offline · " + n + " cached · " + mb + " MB";
+            msg = "Offline · " + n + " cached · " + mb + " MB" + (failCnt > 0 ? (" · 存图待重试 " + failCnt) : "");
         }
         statusTv.setText(msg);
         if (remoteSyncing || autoSaveMsg != null) statusDot.set(0xFFffc14d, true, 850);
+        else if (failCnt > 0) statusDot.set(0xFFfb923c, true, 1600);
         else if (remoteOnline) statusDot.set(0xFF5be3a0, true, 2200);
         else statusDot.set(0xFFff5c5c, false, 1600);
         if (cacheBar != null) {
@@ -909,11 +935,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         sync.pushMarkAsync(it.id, next);
         if (next) {
             if (autoSaveOnMark && !store.isExported(it.id)) {
-                store.enqueueAutoSave(it.id);
-                triggerAutoSaveQueue();
+                store.enqueueAutoSave(it.id, false);
+                triggerAutoSaveQueue(false);
             }
         } else {
             store.removeFromAutoSaveQueue(it.id);
+            store.clearAutoSaveFailed(it.id);
         }
         if (burstAnchor instanceof FrameLayout && next) {
             FrameLayout fl = (FrameLayout) burstAnchor;
@@ -1587,8 +1614,8 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         cacheBtns.addView(resetSeenBtn);
         settingsBody.addView(cacheBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Auto-save HQ on Mark (default ON, persistent FIFO queue)
-        TextView ash = tv("Mark 后自动存图到相册（优先 HF 高清，失败回退缓存）", 12, MUTED);
+        // Auto-save HQ on Mark (default ON, persistent FIFO queue + failed retry log)
+        TextView ash = tv("Mark 后自动存图到相册（优先 HF 高清，失败记录并可一键重试）", 12, MUTED);
         ash.setPadding(0, dp(16), 0, dp(6));
         settingsBody.addView(ash);
         LinearLayout asRow = new LinearLayout(this);
@@ -1598,15 +1625,31 @@ public class MainActivity extends Activity implements SyncManager.Listener {
             prefs.edit().putBoolean("auto_save_on_mark", autoSaveOnMark).apply();
             updateAutoSaveUi();
             if (autoSaveOnMark && store.autoSaveQueueSize() > 0) {
-                triggerAutoSaveQueue();
+                triggerAutoSaveQueue(false);
             }
-            Toast.makeText(this, autoSaveOnMark ? "已开启：Mark 后后台自动存高清原图" : "已关闭 Mark 自动存图", Toast.LENGTH_SHORT).show();
         });
         autoSaveInfoTv = tv("", 11.5f, MUTED);
         addChip(asRow, autoSaveBtn);
         asRow.addView(autoSaveInfoTv);
-        updateAutoSaveUi();
         settingsBody.addView(asRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout failBtns = new LinearLayout(this);
+        failBtns.setPadding(0, dp(6), 0, 0);
+        retryFailedBtn = pill("↻ 一键重试失败项", 0xFF7c2d12, 0xFFfde68a, this::retryFailedAutoSaves);
+        clearFailedBtn = pill("清空失败记录", SURFACE2, MUTED, () -> {
+            store.clearAllAutoSaveFailed();
+            updateChipLabels();
+            updateStatusLine();
+        });
+        addChip(failBtns, retryFailedBtn);
+        failBtns.addView(clearFailedBtn);
+        settingsBody.addView(failBtns, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        autoSaveFailedListTv = tv("", 11f, 0xFFfca5a5);
+        autoSaveFailedListTv.setPadding(dp(2), dp(6), dp(2), 0);
+        autoSaveFailedListTv.setMaxLines(6);
+        settingsBody.addView(autoSaveFailedListTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        updateAutoSaveUi();
 
         // Haptic strength level (LRA)
         TextView hh = tv("线性马达触感强度", 12, MUTED);
@@ -1663,33 +1706,77 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     }
 
     private void updateAutoSaveUi() {
+        int q = store.autoSaveQueueSize();
+        int fc = store.autoSaveFailedCount();
         if (autoSaveBtn != null) {
             autoSaveBtn.setText(autoSaveOnMark ? "Mark 自动存原图: 开" : "Mark 自动存原图: 关");
             autoSaveBtn.setBackground(ripple(autoSaveOnMark ? rounded(0xFF059669, 20) : rounded(SURFACE2, 20), 20));
             autoSaveBtn.setTextColor(autoSaveOnMark ? Color.WHITE : TEXT);
         }
         if (autoSaveInfoTv != null) {
-            int q = store.autoSaveQueueSize();
-            autoSaveInfoTv.setText(q > 0 ? ("队列待存 " + q + " 张") : "队列空闲");
+            if (q > 0 && fc > 0) autoSaveInfoTv.setText("队列 " + q + " · 失败 " + fc);
+            else if (q > 0) autoSaveInfoTv.setText("队列待存 " + q + " 张");
+            else if (fc > 0) autoSaveInfoTv.setText("失败待重试 " + fc + " 张");
+            else autoSaveInfoTv.setText("队列空闲");
+        }
+        if (retryFailedBtn != null) {
+            retryFailedBtn.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
+            retryFailedBtn.setText("↻ 一键重试 (" + fc + ")");
+        }
+        if (clearFailedBtn != null) {
+            clearFailedBtn.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
+        }
+        if (autoSaveFailedListTv != null) {
+            if (fc == 0) {
+                autoSaveFailedListTv.setVisibility(View.GONE);
+            } else {
+                java.util.Map<String, String> failed = store.snapshotAutoSaveFailed();
+                StringBuilder sb = new StringBuilder();
+                int shown = 0;
+                for (java.util.Map.Entry<String, String> e : failed.entrySet()) {
+                    if (shown >= 6) {
+                        sb.append("\n… 还有 ").append(failed.size() - shown).append(" 条");
+                        break;
+                    }
+                    if (shown > 0) sb.append("\n");
+                    FeedItem it = store.getById(e.getKey());
+                    String label = it != null ? ("#" + it.seq) : e.getKey();
+                    sb.append("• ").append(label).append(" · ").append(e.getValue());
+                    shown++;
+                }
+                autoSaveFailedListTv.setText(sb.toString());
+                autoSaveFailedListTv.setVisibility(View.VISIBLE);
+            }
         }
     }
 
     private void triggerAutoSaveQueue() {
-        if (!autoSaveOnMark) return;
+        triggerAutoSaveQueue(false);
+    }
+
+    private void triggerAutoSaveQueue(boolean allowRetryWhenOff) {
+        if (!autoSaveOnMark && !allowRetryWhenOff) return;
         if (!autoSaveRunning.compareAndSet(false, true)) return;
         autoSaveExec.execute(() -> {
-            int savedTotal = 0;
             int savedHq = 0;
             int savedFallback = 0;
+            int failedCount = 0;
             try {
-                while (autoSaveOnMark) {
+                while (autoSaveOnMark || allowRetryWhenOff) {
                     List<String> snap = store.snapshotAutoSaveQueue();
                     if (snap.isEmpty()) break;
                     boolean madeProgress = false;
-                    for (int i = 0; i < snap.size() && autoSaveOnMark; i++) {
+                    for (int i = 0; i < snap.size() && (autoSaveOnMark || allowRetryWhenOff); i++) {
                         String id = snap.get(i);
                         FeedItem it = store.getById(id);
-                        if (it == null || !it.marked || store.isExported(id)) {
+                        if (it == null || !it.marked) {
+                            store.removeFromAutoSaveQueue(id);
+                            store.clearAutoSaveFailed(id);
+                            madeProgress = true;
+                            continue;
+                        }
+                        boolean isRetryItem = store.snapshotAutoSaveFailed().containsKey(id);
+                        if (!isRetryItem && store.isExported(id)) {
                             store.removeFromAutoSaveQueue(id);
                             madeProgress = true;
                             continue;
@@ -1697,50 +1784,83 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                         int remaining = store.autoSaveQueueSize();
                         final String progressStr = "后台存原图 (队列 " + remaining + ")…";
                         ui.post(() -> {
+                            ui.removeCallbacks(clearDoneStatusTick);
+                            autoSaveDoneMsg = null;
                             autoSaveMsg = progressStr;
                             updateStatusLine();
                         });
 
-                        // If currently open in viewer and still fetching HQ, wait briefly to reuse viewer's download
+                        // Reuse active viewer HF fetch if currently open
                         if (viewerItem != null && id.equals(viewerItem.id) && !store.hasHqFile(it)) {
                             for (int w = 0; w < 6 && !store.hasHqFile(it); w++) {
                                 try { Thread.sleep(250); } catch (InterruptedException ie) { return; }
                             }
                         }
 
-                        // 1. Try HF HQ (or LAN .16 PNG if unarchived)
-                        if (!store.hasHqFile(it)) {
-                            hqFetcher.ensureHqSync(it, sync.getServerUrl());
+                        // 1. Attempt HQ fetch (HF Range or LAN .16 PNG)
+                        boolean hadHq = store.hasHqFile(it);
+                        if (!hadHq) {
+                            hadHq = hqFetcher.ensureHqSync(it, sync.getServerUrl());
                         }
-                        // 2. Save HQ to gallery if available, else fall back to cached WebP
-                        String savedKind = FeedStore.saveToGallery(MainActivity.this, store, it);
-                        if (savedKind != null) {
-                            store.markExported(it.id);
-                            store.removeFromAutoSaveQueue(id);
-                            savedTotal++;
-                            if (savedKind.startsWith("HQ")) savedHq++;
-                            else savedFallback++;
-                            madeProgress = true;
+
+                        // 2. Save to gallery: HQ if obtained, else fall back to cached WebP (and log for HQ retry)
+                        if (hadHq) {
+                            String savedKind = FeedStore.saveToGallery(MainActivity.this, store, it);
+                            if (savedKind != null) {
+                                store.markExported(it.id);
+                                store.clearAutoSaveFailed(id);
+                                store.removeFromAutoSaveQueue(id);
+                                savedHq++;
+                                madeProgress = true;
+                            } else {
+                                store.recordAutoSaveFailed(id, "相册写入失败");
+                                store.removeFromAutoSaveQueue(id);
+                                failedCount++;
+                                madeProgress = true;
+                            }
+                        } else {
+                            // HQ unavailable right now: if not already exported as fallback, save cached WebP so user never loses it
+                            boolean alreadyExportedFallback = store.isExported(id);
+                            String fbKind = alreadyExportedFallback ? "WebP" : FeedStore.saveToGallery(MainActivity.this, store, it);
+                            if (fbKind != null) {
+                                store.markExported(it.id);
+                                String reason = it.hasHfArchive() ? "HF 高清未拉到(已先存缓存)" : "待归档 HF(已先存缓存)";
+                                store.recordAutoSaveFailed(id, reason);
+                                store.removeFromAutoSaveQueue(id);
+                                savedFallback++;
+                                failedCount++;
+                                madeProgress = true;
+                            } else {
+                                store.recordAutoSaveFailed(id, "原图与缓存均不可用");
+                                store.removeFromAutoSaveQueue(id);
+                                failedCount++;
+                                madeProgress = true;
+                            }
                         }
                     }
-                    if (!madeProgress) break; // Wait until next sync downloads missing local WebPs
+                    if (!madeProgress) break;
                 }
             } finally {
                 autoSaveRunning.set(false);
-                final int fTot = savedTotal, fHq = savedHq, fFb = savedFallback;
+                final int fHq = savedHq, fFb = savedFallback, fFail = failedCount;
                 ui.post(() -> {
                     autoSaveMsg = null;
-                    updateStatusLine();
-                    if (fTot > 0) {
-                        String detail = fFb > 0
-                                ? ("高清 " + fHq + " + 缓存 " + fFb)
-                                : ("全部高清 " + fHq + " 张");
-                        Toast.makeText(MainActivity.this, "已自动存入相册 " + fTot + " 张（" + detail + "）", Toast.LENGTH_SHORT).show();
+                    if (fHq > 0 || fFb > 0 || fFail > 0) {
+                        if (fFail == 0) {
+                            autoSaveDoneMsg = "✓ 已自动存高清 " + fHq + " 张";
+                        } else if (fHq > 0) {
+                            autoSaveDoneMsg = "已存高清 " + fHq + " · 待重试 " + store.autoSaveFailedCount();
+                        } else {
+                            autoSaveDoneMsg = "已存缓存 " + fFb + " · 高清待重试 " + store.autoSaveFailedCount();
+                        }
+                        ui.removeCallbacks(clearDoneStatusTick);
+                        ui.postDelayed(clearDoneStatusTick, 4500);
                     }
+                    updateChipLabels();
+                    updateStatusLine();
                 });
-                // Re-check in case a new item was enqueued right as we exited
-                if (autoSaveOnMark && store.autoSaveQueueSize() > 0 && savedTotal > 0) {
-                    triggerAutoSaveQueue();
+                if (autoSaveOnMark && store.autoSaveQueueSize() > 0 && (savedHq + savedFallback + failedCount) > 0) {
+                    triggerAutoSaveQueue(false);
                 }
             }
         });

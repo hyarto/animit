@@ -45,6 +45,7 @@ final class FeedStore {
     private final File exportedFile;
     private final File shardOffsetsFile;
     private final File autoSaveQueueFile;
+    private final File autoSaveFailedFile;
 
     private final HashMap<String, FeedItem> byId = new HashMap<>();
     private final ArrayList<FeedItem> allItems = new ArrayList<>();
@@ -52,6 +53,7 @@ final class FeedStore {
     private final Set<String> seenIds = ConcurrentHashMap.newKeySet();
     private final Set<String> exportedIds = ConcurrentHashMap.newKeySet();
     private final ArrayList<String> autoSaveQueue = new ArrayList<>();
+    private final HashMap<String, String> autoSaveFailed = new HashMap<>(); // itemId -> reason
     private final AtomicBoolean seenDirty = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, Long> localFileSizes = new ConcurrentHashMap<>();
     private final AtomicLong localBytesTotal = new AtomicLong(0L);
@@ -71,6 +73,7 @@ final class FeedStore {
         exportedFile = new File(rootDir, "exported_ids.json");
         shardOffsetsFile = new File(rootDir, "shard_offsets.json");
         autoSaveQueueFile = new File(rootDir, "autosave_queue.json");
+        autoSaveFailedFile = new File(rootDir, "autosave_failed.json");
 
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(24 * 1024, maxKb / 4);
@@ -188,6 +191,19 @@ final class FeedStore {
             }
         } catch (Exception ignored) {
         }
+        autoSaveFailed.clear();
+        try {
+            if (autoSaveFailedFile.isFile()) {
+                JSONObject fo = new JSONObject(readAll(autoSaveFailedFile));
+                Iterator<String> fk = fo.keys();
+                while (fk.hasNext()) {
+                    String k = fk.next();
+                    String r = fo.optString(k, "拉取失败");
+                    if (!k.isEmpty()) autoSaveFailed.put(k, r);
+                }
+            }
+        } catch (Exception ignored) {
+        }
         sortNewestFirst();
     }
 
@@ -288,7 +304,12 @@ final class FeedStore {
     }
 
     synchronized boolean enqueueAutoSave(String id) {
-        if (id == null || id.isEmpty() || exportedIds.contains(id)) return false;
+        return enqueueAutoSave(id, false);
+    }
+
+    synchronized boolean enqueueAutoSave(String id, boolean forceRetry) {
+        if (id == null || id.isEmpty()) return false;
+        if (!forceRetry && exportedIds.contains(id)) return false;
         if (autoSaveQueue.contains(id)) return false;
         autoSaveQueue.add(id);
         persistAutoSaveQueueLocked();
@@ -299,6 +320,67 @@ final class FeedStore {
         if (id == null || id.isEmpty()) return;
         if (autoSaveQueue.remove(id)) {
             persistAutoSaveQueueLocked();
+        }
+    }
+
+    synchronized void recordAutoSaveFailed(String id, String reason) {
+        if (id == null || id.isEmpty()) return;
+        autoSaveFailed.put(id, reason != null && !reason.isEmpty() ? reason : "拉取失败");
+        persistAutoSaveFailedLocked();
+    }
+
+    synchronized void clearAutoSaveFailed(String id) {
+        if (id == null || id.isEmpty()) return;
+        if (autoSaveFailed.remove(id) != null) {
+            persistAutoSaveFailedLocked();
+        }
+    }
+
+    synchronized void clearAllAutoSaveFailed() {
+        if (!autoSaveFailed.isEmpty()) {
+            autoSaveFailed.clear();
+            persistAutoSaveFailedLocked();
+        }
+    }
+
+    synchronized int autoSaveFailedCount() {
+        return autoSaveFailed.size();
+    }
+
+    synchronized Map<String, String> snapshotAutoSaveFailed() {
+        return new HashMap<>(autoSaveFailed);
+    }
+
+    synchronized int retryAllAutoSaveFailed() {
+        int added = 0;
+        for (String id : new ArrayList<>(autoSaveFailed.keySet())) {
+            FeedItem it = byId.get(id);
+            if (it == null || !it.marked) {
+                autoSaveFailed.remove(id);
+                continue;
+            }
+            if (!autoSaveQueue.contains(id)) {
+                autoSaveQueue.add(id);
+                added++;
+            }
+        }
+        if (added > 0) persistAutoSaveQueueLocked();
+        persistAutoSaveFailedLocked();
+        return added;
+    }
+
+    private void persistAutoSaveFailedLocked() {
+        final HashMap<String, String> snap = new HashMap<>(autoSaveFailed);
+        try {
+            ioExec.execute(() -> {
+                try {
+                    JSONObject o = new JSONObject();
+                    for (Map.Entry<String, String> e : snap.entrySet()) o.put(e.getKey(), e.getValue());
+                    writeAtomic(autoSaveFailedFile, o.toString().getBytes("UTF-8"));
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
         }
     }
 
