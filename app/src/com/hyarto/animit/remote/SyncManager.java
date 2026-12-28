@@ -40,6 +40,8 @@ final class SyncManager {
     private final ExecutorService syncExec = Executors.newSingleThreadExecutor();
     private final ExecutorService dlPool = Executors.newFixedThreadPool(3);
     private final AtomicBoolean syncing = new AtomicBoolean(false);
+    private volatile int syncDoneCount = 0;
+    private volatile int syncTotalCount = 0;
     private volatile String serverUrl;
     private ConnectivityManager.NetworkCallback netCb;
 
@@ -65,6 +67,14 @@ final class SyncManager {
 
     String getServerUrl() {
         return serverUrl;
+    }
+
+    int getSyncDone() {
+        return syncDoneCount;
+    }
+
+    int getSyncTotal() {
+        return syncTotalCount;
     }
 
     void registerWifiCallback() {
@@ -236,6 +246,8 @@ final class SyncManager {
                 AtomicInteger done = new AtomicInteger(0);
                 AtomicLong lastNotifyMs = new AtomicLong(0L);
                 int total = toDownload.size();
+                syncDoneCount = 0;
+                syncTotalCount = total;
                 if (listener != null) listener.onState(true, true, "Syncing 0/" + total);
 
                 List<Future<?>> futs = new ArrayList<>();
@@ -255,6 +267,7 @@ final class SyncManager {
                             tmp.delete();
                         }
                         int d = done.incrementAndGet();
+                        syncDoneCount = d;
                         if (listener != null) {
                             if (d == total) {
                                 listener.onState(true, true, "Syncing " + d + "/" + total);
@@ -285,6 +298,8 @@ final class SyncManager {
                     listener.onState(false, false, manual ? ("Offline (" + e.getClass().getSimpleName() + ")") : null);
                 }
             } finally {
+                syncDoneCount = 0;
+                syncTotalCount = 0;
                 syncing.set(false);
             }
         });

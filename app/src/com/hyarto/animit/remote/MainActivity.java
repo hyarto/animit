@@ -1,12 +1,14 @@
 package com.hyarto.animit.remote;
 
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,8 +25,6 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -33,21 +33,23 @@ import java.util.concurrent.Executors;
 
 /**
  * Top-level Activity coordinator for Animit Remote.
- * Delegates UI primitives (UiKit), justified grid layout (JustifiedRowLayout + FeedAdapter),
- * full-screen viewer (ViewerController), settings sheet (SettingsDrawerController),
- * and background HQ/SR gallery exports (AutoSaveManager).
+ * Long-lived background singletons (FeedStore, SyncManager, HqFetcher, AutoSaveManager)
+ * live in AnimitApp and stay alive under BackgroundWorkService's persistent notification.
  */
-public class MainActivity extends Activity implements SyncManager.Listener {
+public class MainActivity extends Activity implements AnimitApp.UiListener {
+    private static final int REQ_POST_NOTIFICATIONS = 101;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
 
+    private AnimitApp app;
     private AppPrefs prefs;
     private FeedStore store;
     private SyncManager sync;
     private HqFetcher hqFetcher;
+    private AutoSaveManager autoSave;
     private Haptics haptics;
     private UiKit uiKit;
-    private AutoSaveManager autoSave;
     private ViewerController viewer;
     private SettingsDrawerController settings;
     private FeedAdapter adapter;
@@ -66,21 +68,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
 
-    private boolean remoteOnline = false, remoteSyncing = false, remoteWorkerRunning = false;
-    private String remoteTaskName = "";
-    private String syncMsg = null, autoSaveMsg = null, autoSaveDoneMsg = null, batchExportMsg = null;
-
     private ListView list;
     private TextView statusTv, modeChip, keeperChip, orderChip, layoutBtn;
     private TextView clearSeenChip, exportMarkedChip, retrySaveChip, emptyHint;
     private PulseDot statusDot;
     private ScaleGestureDetector pinch;
     private float pinchAcc = 1f;
-
-    private final Runnable clearDoneStatusTick = () -> {
-        autoSaveDoneMsg = null;
-        updateStatusLine();
-    };
 
     private final Runnable autoSyncTick = new Runnable() {
         @Override public void run() {
@@ -91,56 +84,23 @@ public class MainActivity extends Activity implements SyncManager.Listener {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = new AppPrefs(this);
+        app = (AnimitApp) getApplication();
+        prefs = app.prefs;
+        store = app.store;
+        sync = app.sync;
+        hqFetcher = app.hqFetcher;
+        autoSave = app.autoSave;
+
         cols = prefs.getCols();
         shuffled = prefs.isShuffled();
         onlyKeepers = prefs.isOnlyKeepers();
 
-        store = new FeedStore(this);
-        sync = new SyncManager(this, store, prefs.getServerUrl(), this);
-        hqFetcher = new HqFetcher(store);
         haptics = new Haptics(this);
         haptics.setLevel(prefs.getHapticLevel());
         uiKit = new UiKit(this, haptics);
 
         getWindow().setStatusBarColor(UiKit.BG);
         getWindow().setNavigationBarColor(UiKit.BG);
-
-        autoSave = new AutoSaveManager(
-                this, store, hqFetcher, sync, ui,
-                () -> viewer != null ? viewer.getActiveItemId() : null,
-                new AutoSaveManager.Listener() {
-                    @Override public void onProgress(String msg) {
-                        ui.removeCallbacks(clearDoneStatusTick);
-                        autoSaveDoneMsg = null;
-                        autoSaveMsg = msg;
-                        updateStatusLine();
-                    }
-
-                    @Override public void onFinished(String doneMsg) {
-                        autoSaveMsg = null;
-                        if (doneMsg != null) {
-                            autoSaveDoneMsg = doneMsg;
-                            ui.removeCallbacks(clearDoneStatusTick);
-                            ui.postDelayed(clearDoneStatusTick, 4500);
-                        }
-                        updateChipLabels();
-                        updateStatusLine();
-                    }
-
-                    @Override public void onBatchExportState(boolean exporting, String statusMsg, String toastMsg) {
-                        batchExportMsg = statusMsg;
-                        updateChipLabels();
-                        updateStatusLine();
-                        if (!exporting && haptics != null) haptics.confirmDone();
-                        if (toastMsg != null) {
-                            Toast.makeText(MainActivity.this, toastMsg,
-                                    exporting ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
-                        }
-                    }
-                },
-                prefs.isAutoSaveOnMark(), prefs.isAutoSrOnMark(), prefs.getSrServerUrl()
-        );
 
         pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector d) {
@@ -152,23 +112,37 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         });
 
         buildUi();
+        app.setUiListener(this);
+        app.setActiveViewerProvider(() -> viewer != null ? viewer.getActiveItemId() : null);
         rebuildDisplay();
         updateStatusLine();
-        sync.registerWifiCallback();
+        requestNotificationPermissionIfNeeded();
+        BackgroundWorkService.syncState(this);
         sync.syncNow(false);
         if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
             autoSave.triggerQueue(false);
         }
     }
 
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_POST_NOTIFICATIONS);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        app.setUiListener(this);
         ui.removeCallbacks(autoSyncTick);
         ui.postDelayed(autoSyncTick, 30000);
+        BackgroundWorkService.syncState(this);
         sync.syncNow(false);
         if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
             autoSave.triggerQueue(false);
         }
+        updateChipLabels();
+        updateStatusLine();
     }
 
     @Override protected void onPause() {
@@ -180,13 +154,12 @@ public class MainActivity extends Activity implements SyncManager.Listener {
     @Override protected void onDestroy() {
         super.onDestroy();
         ui.removeCallbacksAndMessages(null);
-        sync.unregisterWifiCallback();
-        sync.shutdown();
-        if (hqFetcher != null) hqFetcher.shutdown();
-        if (autoSave != null) autoSave.shutdown();
+        app.setUiListener(null);
+        app.setActiveViewerProvider(null);
         if (viewer != null) viewer.shutdown();
         decodePool.shutdownNow();
-        store.shutdown();
+        // NOTE: Do NOT shut down app.sync / app.autoSave / app.hqFetcher / app.store here!
+        // They stay alive under BackgroundWorkService so downloads & 2x SR finish in background.
     }
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -305,7 +278,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         rootFrame.addView(viewer.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        settings = new SettingsDrawerController(this, uiKit, prefs, store, sync, autoSave, haptics, decodePool, ui,
+        settings = new SettingsDrawerController(this, app, uiKit, prefs, store, sync, autoSave, haptics, decodePool, ui,
                 new SettingsDrawerController.Host() {
                     @Override public void onDataChanged() {
                         rebuildDisplay();
@@ -316,7 +289,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                         updateStatusLine();
                     }
                     @Override public void onRetryFailedAutoSaves() { retryFailedAutoSaves(); }
-                    @Override public boolean isRemoteWorkerRunning() { return remoteWorkerRunning; }
+                    @Override public boolean isRemoteWorkerRunning() { return app.remoteWorkerRunning; }
                 });
         rootFrame.addView(settings.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -532,49 +505,50 @@ public class MainActivity extends Activity implements SyncManager.Listener {
         long mb = store.localBytes() / (1024L * 1024L);
         int failCnt = store.autoSaveFailedCount();
         String msg;
-        if (batchExportMsg != null) msg = batchExportMsg;
-        else if (syncMsg != null) msg = syncMsg;
-        else if (autoSaveMsg != null) msg = autoSaveMsg;
-        else if (autoSaveDoneMsg != null) msg = autoSaveDoneMsg;
-        else if (remoteOnline) {
+        if (app.batchExportMsg != null) msg = app.batchExportMsg;
+        else if (app.syncMsg != null) msg = app.syncMsg;
+        else if (app.autoSaveMsg != null) msg = app.autoSaveMsg;
+        else if (app.autoSaveDoneMsg != null) msg = app.autoSaveDoneMsg;
+        else if (app.remoteOnline) {
             msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB"
-                    + (failCnt > 0 ? (" · 存图待重试 " + failCnt) : (remoteTaskName.isEmpty() ? "" : " · " + remoteTaskName));
+                    + (failCnt > 0 ? (" · 存图待重试 " + failCnt)
+                    : (app.bgKeepAlive ? " · 后台保活" : (app.remoteTaskName.isEmpty() ? "" : " · " + app.remoteTaskName)));
         } else {
             msg = "Offline · " + n + " cached · " + mb + " MB" + (failCnt > 0 ? (" · 存图待重试 " + failCnt) : "");
         }
         statusTv.setText(msg);
-        if (remoteSyncing || autoSaveMsg != null || batchExportMsg != null) statusDot.set(UiKit.WARN_AMBER, true, 850);
+        if (app.remoteSyncing || app.autoSaveMsg != null || app.batchExportMsg != null) statusDot.set(UiKit.WARN_AMBER, true, 850);
         else if (failCnt > 0) statusDot.set(UiKit.WARN_ORANGE, true, 1600);
-        else if (remoteOnline) statusDot.set(UiKit.OK_GREEN, true, 2200);
+        else if (app.remoteOnline) statusDot.set(UiKit.OK_GREEN, true, 2200);
         else statusDot.set(UiKit.ERR_RED, false, 1600);
         if (settings != null) settings.refreshUi();
     }
 
-    // --------------------------------------------------------- SyncManager.Listener
-    @Override public void onState(boolean online, boolean syncing, String message) {
-        ui.post(() -> {
-            remoteOnline = online;
-            remoteSyncing = syncing;
-            syncMsg = message;
-            updateStatusLine();
-        });
+    // --------------------------------------------------------- AnimitApp.UiListener
+    @Override public void onStateChanged() {
+        updateChipLabels();
+        updateStatusLine();
     }
 
     @Override public void onDataUpdated() {
-        ui.post(() -> {
-            if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
-                pendingDataRefresh = true;
-                return;
-            }
-            applyDataUpdate();
-        });
+        if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+            pendingDataRefresh = true;
+            return;
+        }
+        applyDataUpdate();
+    }
+
+    @Override public void onBatchToast(boolean exporting, String toastMsg) {
+        if (!exporting && haptics != null) haptics.confirmDone();
+        if (toastMsg != null) {
+            Toast.makeText(this, toastMsg, exporting ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+        }
     }
 
     private void applyDataUpdate() {
         if (onlyMarked || displayItems.isEmpty()) {
             rebuildDisplay();
             updateStatusLine();
-            if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) autoSave.triggerQueue(false);
             return;
         }
         final HashSet<String> snapDisplayed = new HashSet<>(displayedIds);
@@ -602,18 +576,7 @@ public class MainActivity extends Activity implements SyncManager.Listener {
                 }
                 updateChipLabels();
                 updateStatusLine();
-                if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) autoSave.triggerQueue(false);
             });
-        });
-    }
-
-    @Override public void onPingInfo(JSONObject ping) {
-        ui.post(() -> {
-            if (ping != null) {
-                remoteWorkerRunning = ping.optBoolean("running", false);
-                remoteTaskName = ping.optString("active_task", "");
-            }
-            updateStatusLine();
         });
     }
 }

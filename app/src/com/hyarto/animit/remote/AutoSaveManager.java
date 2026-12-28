@@ -42,6 +42,7 @@ final class AutoSaveManager {
     private final AtomicBoolean queueRunning = new AtomicBoolean(false);
     private final AtomicBoolean retryPending = new AtomicBoolean(false);
     private final AtomicBoolean batchExporting = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicInteger manualSaving = new java.util.concurrent.atomic.AtomicInteger(0);
 
     private volatile boolean autoSaveOnMark;
     private volatile boolean autoSrOnMark;
@@ -66,6 +67,7 @@ final class AutoSaveManager {
     boolean isAutoSrOnMark() { return autoSrOnMark; }
     String getSrServerUrl() { return srServerUrl; }
     boolean isBatchExporting() { return batchExporting.get(); }
+    boolean isWorking() { return queueRunning.get() || batchExporting.get() || manualSaving.get() > 0; }
 
     void setAutoSaveOnMark(boolean enabled) {
         this.autoSaveOnMark = enabled;
@@ -85,9 +87,14 @@ final class AutoSaveManager {
     /** Async single-item save for Viewer "Save" button (never blocks UI thread). */
     void saveSingleAsync(FeedItem item, SingleSaveCallback cb) {
         if (item == null) return;
+        manualSaving.incrementAndGet();
         manualSaveExec.execute(() -> {
-            String kind = FeedStore.saveToGallery(appCtx, store, item);
-            if (cb != null) ui.post(() -> cb.onDone(kind));
+            try {
+                String kind = FeedStore.saveToGallery(appCtx, store, item);
+                if (cb != null) ui.post(() -> cb.onDone(kind));
+            } finally {
+                manualSaving.decrementAndGet();
+            }
         });
     }
 

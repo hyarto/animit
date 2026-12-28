@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Handler;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,6 +33,7 @@ final class SettingsDrawerController {
     }
 
     private final Context ctx;
+    private final AnimitApp app;
     private final UiKit uiKit;
     private final AppPrefs prefs;
     private final FeedStore store;
@@ -45,16 +47,17 @@ final class SettingsDrawerController {
     private FrameLayout settingsLayer;
     private LinearLayout settingsSheet;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, bgKeepAliveBtn;
     private TextView autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
     private TextView[] hapticBtns;
     private boolean remotePrefEnabled = false;
     private boolean clearingCache = false;
 
-    SettingsDrawerController(Context ctx, UiKit uiKit, AppPrefs prefs, FeedStore store,
+    SettingsDrawerController(Context ctx, AnimitApp app, UiKit uiKit, AppPrefs prefs, FeedStore store,
                              SyncManager sync, AutoSaveManager autoSave, Haptics haptics,
                              ExecutorService bgExec, Handler ui, Host host) {
         this.ctx = ctx;
+        this.app = app;
         this.uiKit = uiKit;
         this.prefs = prefs;
         this.store = store;
@@ -94,6 +97,7 @@ final class SettingsDrawerController {
         buildServerSection(body);
         buildCacheSection(body);
         buildAutoSaveSection(body);
+        buildBackgroundSection(body);
         buildHapticsSection(body);
         buildRemoteControlSection(body);
 
@@ -154,6 +158,7 @@ final class SettingsDrawerController {
         if (workerBtn != null && host != null) {
             workerBtn.setText(host.isRemoteWorkerRunning() ? "Stop .16 Worker" : "Start .16 Worker");
         }
+        updateBgKeepAliveButton();
         updateAutoSaveUi();
     }
 
@@ -305,6 +310,48 @@ final class SettingsDrawerController {
         body.addView(autoSaveFailedListTv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         updateAutoSaveUi();
+    }
+
+    private void buildBackgroundSection(LinearLayout body) {
+        TextView bh = uiKit.tv("省电模式后台运行（下载 / 2×超分时自动挂持续通知防杀后台）", 12, UiKit.MUTED);
+        bh.setPadding(0, uiKit.dp(16), 0, uiKit.dp(6));
+        body.addView(bh);
+
+        LinearLayout bgRow = new LinearLayout(ctx);
+        bgRow.setGravity(Gravity.CENTER_VERTICAL);
+        bgKeepAliveBtn = uiKit.pill("后台常驻同步: 关", UiKit.SURFACE2, UiKit.TEXT, () -> {
+            boolean next = !app.bgKeepAlive;
+            app.setBgKeepAlive(next);
+            updateBgKeepAliveButton();
+            Toast.makeText(ctx, next ? "已开启持续通知保活（省电模式下也可后台拉图/超分）" : "已关闭常驻保活（仅在下载/超分时挂通知）", Toast.LENGTH_SHORT).show();
+        });
+        TextView batteryBtn = uiKit.pill("⚡ 电池无限制", UiKit.SURFACE2, UiKit.WARN_AMBER, () -> {
+            try {
+                ctx.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception e) {
+                try {
+                    Intent det = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + ctx.getPackageName()));
+                    ctx.startActivity(det);
+                } catch (Exception ignored) {
+                    Toast.makeText(ctx, "请在系统设置中将本应用电池策略设为「无限制」", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        uiKit.addChip(bgRow, bgKeepAliveBtn);
+        bgRow.addView(batteryBtn);
+        body.addView(bgRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        updateBgKeepAliveButton();
+    }
+
+    private void updateBgKeepAliveButton() {
+        if (bgKeepAliveBtn == null) return;
+        boolean on = app != null && app.bgKeepAlive;
+        bgKeepAliveBtn.setText(on ? "后台常驻同步: 开" : "后台常驻同步: 关");
+        bgKeepAliveBtn.setBackground(uiKit.ripple(
+                on ? uiKit.rounded(0xFF059669, 20) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+        bgKeepAliveBtn.setTextColor(on ? Color.WHITE : UiKit.TEXT);
     }
 
     private void buildHapticsSection(LinearLayout body) {

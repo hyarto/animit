@@ -76,4 +76,12 @@ final class AppPrefs {
     void setHapticLevel(int lvl) {
         sp.edit().putInt("haptic_level", Math.max(0, Math.min(2, lvl))).apply();
     }
+
+    boolean isBgKeepAlive() {
+        return sp.getBoolean("bg_keep_alive", false);
+    }
+
+    void setBgKeepAlive(boolean v) {
+        sp.edit().putBoolean("bg_keep_alive", v).apply();
+    }
 }
