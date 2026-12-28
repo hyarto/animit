@@ -84,4 +84,20 @@ final class AppPrefs {
     void setBgKeepAlive(boolean v) {
         sp.edit().putBoolean("bg_keep_alive", v).apply();
     }
+
+    boolean isLocalSrFallback() {
+        return sp.getBoolean("local_sr_fallback", true);
+    }
+
+    void setLocalSrFallback(boolean v) {
+        sp.edit().putBoolean("local_sr_fallback", v).apply();
+    }
+
+    boolean isPreferLocalSr() {
+        return sp.getBoolean("prefer_local_sr", false);
+    }
+
+    void setPreferLocalSr(boolean v) {
+        sp.edit().putBoolean("prefer_local_sr", v).apply();
+    }
 }

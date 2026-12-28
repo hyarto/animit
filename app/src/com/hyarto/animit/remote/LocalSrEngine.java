@@ -1,0 +1,612 @@
+package com.hyarto.animit.remote;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.net.Uri;
+import android.os.Handler;
+import android.provider.MediaStore;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Process-wide on-device QNN HTP v75 Mini-SR engine (PrunedFlux-Enc + 0.34B VTCM-GAN + PyramidTAE-Dec).
+ *
+ * Key properties:
+ *  - Extracts bundled .bin models from assets/sr_models/ once into noBackupFilesDir.
+ *  - Keeps all 3 QNN graphs HOT in HTP/RAM across an entire queue of Marked items or SR-Tab batches
+ *    (zero model reload between items).
+ *  - Releases turbo perf immediately when queue empties, and auto-unloads after 120s of full idle
+ *    (or immediately when the user taps "释放显存").
+ */
+final class LocalSrEngine {
+    static final String ASSET_DIR = "sr_models";
+    static final String MODEL_ENC = "pruned_flux_enc_576x704.bin";
+    static final String MODEL_DIT = "kf_student_034b_vtcm_gan_576x704.bin";
+    static final String MODEL_DEC = "pyramid_tae_dec_576x704.bin";
+    private static final String MODEL_DIR_NAME = "sr_models_034b_v1";
+    private static final long IDLE_UNLOAD_MS = 120_000L;
+    private static final int MAX_OUT_LONG_EDGE = 2560;
+
+    interface ProgressCallback {
+        void onProgress(String text);
+    }
+
+    interface StateListener {
+        void onLocalSrStateChanged();
+    }
+
+    static final class UpscaleResult {
+        final byte[] pngBytes;
+        final int inW, inH, outW, outH, tiles;
+        final int encMs, ditMs, decMs, totalMs;
+        final String engineLabel;
+
+        UpscaleResult(byte[] pngBytes, int inW, int inH, int outW, int outH, int tiles,
+                      int encMs, int ditMs, int decMs, int totalMs, String engineLabel) {
+            this.pngBytes = pngBytes;
+            this.inW = inW;
+            this.inH = inH;
+            this.outW = outW;
+            this.outH = outH;
+            this.tiles = tiles;
+            this.encMs = encMs;
+            this.ditMs = ditMs;
+            this.decMs = decMs;
+            this.totalMs = totalMs;
+            this.engineLabel = engineLabel;
+        }
+
+        String summaryLine() {
+            if (tiles > 0) {
+                return String.format(Locale.US,
+                        "%d×%d → %d×%d · %d tiles · %.2fs (Enc %.2fs + 0.34B %.2fs + PyrDec %.2fs)",
+                        inW, inH, outW, outH, tiles,
+                        totalMs / 1000.0, encMs / 1000.0, ditMs / 1000.0, decMs / 1000.0);
+            }
+            return String.format(Locale.US, "%d×%d → %d×%d · %s · %.2fs",
+                    inW, inH, outW, outH, engineLabel, totalMs / 1000.0);
+        }
+    }
+
+    static final class ExpJob {
+        static final int STATUS_QUEUED = 0;
+        static final int STATUS_RUNNING = 1;
+        static final int STATUS_DONE = 2;
+        static final int STATUS_FAILED = 3;
+
+        final String id = UUID.randomUUID().toString().substring(0, 8);
+        final Uri srcUri;
+        final String label;
+        final float scale;
+        final boolean colorFix;
+        final boolean autoSaveGallery;
+        final boolean preferServer;
+
+        volatile int status = STATUS_QUEUED;
+        volatile String progressText = "排队中…";
+        volatile String summary = "";
+        volatile String error = null;
+        volatile File srcPreviewFile;
+        volatile File outPngFile;
+        volatile boolean savedToGallery = false;
+
+        ExpJob(Uri srcUri, String label, float scale, boolean colorFix,
+               boolean autoSaveGallery, boolean preferServer) {
+            this.srcUri = srcUri;
+            this.label = label != null && !label.isEmpty() ? label : ("img_" + id);
+            this.scale = scale;
+            this.colorFix = colorFix;
+            this.autoSaveGallery = autoSaveGallery;
+            this.preferServer = preferServer;
+        }
+    }
+
+    private final Context appCtx;
+    private final Handler ui;
+    private final File expDir;
+    private final ExecutorService serialExec = Executors.newSingleThreadExecutor();
+    private final Object nativeLock = new Object();
+    private final AtomicInteger pendingJobs = new AtomicInteger(0);
+    private final CopyOnWriteArrayList<StateListener> listeners = new CopyOnWriteArrayList<>();
+    private final ArrayList<ExpJob> expJobs = new ArrayList<>();
+
+    private volatile boolean extracting = false;
+    private volatile boolean loading = false;
+    private volatile String activeProgress = null;
+    private volatile String lastError = null;
+    private volatile String lastTimingSummary = "";
+
+    private final Runnable idleUnloadTick = () -> serialExec.execute(() -> {
+        if (pendingJobs.get() > 0) return;
+        synchronized (nativeLock) {
+            if (pendingJobs.get() == 0 && LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded()) {
+                LocalSrNative.nativeRelease();
+                notifyChanged();
+            }
+        }
+    });
+
+    LocalSrEngine(Context ctx, Handler ui) {
+        this.appCtx = ctx.getApplicationContext();
+        this.ui = ui;
+        this.expDir = new File(appCtx.getCacheDir(), "sr_lab");
+        this.expDir.mkdirs();
+    }
+
+    void addListener(StateListener l) {
+        if (l != null && !listeners.contains(l)) listeners.add(l);
+    }
+
+    void removeListener(StateListener l) {
+        listeners.remove(l);
+    }
+
+    boolean isBusy() {
+        return pendingJobs.get() > 0 || extracting || loading;
+    }
+
+    int getPendingCount() {
+        return Math.max(0, pendingJobs.get());
+    }
+
+    boolean isModelLoaded() {
+        return LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded();
+    }
+
+    String getActiveProgress() {
+        return activeProgress;
+    }
+
+    String getLastError() {
+        return lastError;
+    }
+
+    String getLastTimingSummary() {
+        return lastTimingSummary;
+    }
+
+    synchronized List<ExpJob> getExpJobsSnapshot() {
+        return new ArrayList<>(expJobs);
+    }
+
+    synchronized void clearFinishedExpJobs() {
+        for (int i = expJobs.size() - 1; i >= 0; i--) {
+            int st = expJobs.get(i).status;
+            if (st == ExpJob.STATUS_DONE || st == ExpJob.STATUS_FAILED) {
+                ExpJob j = expJobs.remove(i);
+                if (j.srcPreviewFile != null) j.srcPreviewFile.delete();
+                if (j.outPngFile != null) j.outPngFile.delete();
+            }
+        }
+        notifyChanged();
+    }
+
+    void unloadNowAsync() {
+        ui.removeCallbacks(idleUnloadTick);
+        serialExec.execute(() -> {
+            if (pendingJobs.get() > 0) return;
+            synchronized (nativeLock) {
+                if (LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded()) {
+                    LocalSrNative.nativeRelease();
+                }
+            }
+            notifyChanged();
+        });
+    }
+
+    /**
+     * Synchronous 2x SR on local Snapdragon QNN HTP v75 (used by AutoSaveManager fallback).
+     * Never unloads the model between consecutive calls — stays hot until idle timeout.
+     */
+    UpscaleResult upscaleFileSync(File srcFile, float scale, boolean colorFix, ProgressCallback progCb) {
+        if (srcFile == null || !srcFile.isFile()) return null;
+        ui.removeCallbacks(idleUnloadTick);
+        pendingJobs.incrementAndGet();
+        try {
+            Bitmap srcBmp = decodeFileBitmap(srcFile);
+            if (srcBmp == null) {
+                lastError = "图片解码失败";
+                return null;
+            }
+            try {
+                return runLocalOnBitmap(srcBmp, scale, colorFix, progCb);
+            } finally {
+                srcBmp.recycle();
+            }
+        } finally {
+            int rem = pendingJobs.decrementAndGet();
+            if (rem <= 0) {
+                activeProgress = null;
+                synchronized (nativeLock) {
+                    if (LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded()) {
+                        LocalSrNative.nativeSetPerf(false);
+                    }
+                }
+                scheduleIdleUnload();
+            }
+            notifyChanged();
+        }
+    }
+
+    /** Enqueue an arbitrary gallery/file image into the Experimental SR Tab queue (models stay hot!). */
+    ExpJob enqueueExperiment(Uri uri, String displayName, float scale, boolean colorFix,
+                             boolean autoSaveGallery, boolean preferServer, String serverSrUrl) {
+        ExpJob job = new ExpJob(uri, displayName, scale, colorFix, autoSaveGallery, preferServer);
+        synchronized (this) {
+            expJobs.add(0, job);
+            while (expJobs.size() > 24) {
+                ExpJob old = expJobs.remove(expJobs.size() - 1);
+                if (old.srcPreviewFile != null) old.srcPreviewFile.delete();
+                if (old.outPngFile != null) old.outPngFile.delete();
+            }
+        }
+        ui.removeCallbacks(idleUnloadTick);
+        pendingJobs.incrementAndGet();
+        notifyChanged();
+
+        serialExec.execute(() -> {
+            try {
+                runExpJob(job, serverSrUrl);
+            } finally {
+                int rem = pendingJobs.decrementAndGet();
+                if (rem <= 0) {
+                    activeProgress = null;
+                    synchronized (nativeLock) {
+                        if (LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded()) {
+                            LocalSrNative.nativeSetPerf(false);
+                        }
+                    }
+                    scheduleIdleUnload();
+                }
+                notifyChanged();
+            }
+        });
+        return job;
+    }
+
+    private void runExpJob(ExpJob job, String serverSrUrl) {
+        job.status = ExpJob.STATUS_RUNNING;
+        job.progressText = "解码原图…";
+        activeProgress = "实验 SR: 解码中…";
+        notifyChanged();
+
+        Bitmap srcBmp = decodeUriBitmap(job.srcUri);
+        if (srcBmp == null) {
+            job.status = ExpJob.STATUS_FAILED;
+            job.error = "无法读取所选图片";
+            job.progressText = job.error;
+            lastError = job.error;
+            notifyChanged();
+            return;
+        }
+
+        // Clamp gigantic camera photos so output stays <= 2560px long edge (avoids OOM / 100+ tiles)
+        Bitmap workBmp = capInputForOutputLimit(srcBmp, job.scale, MAX_OUT_LONG_EDGE);
+        if (workBmp != srcBmp) srcBmp.recycle();
+
+        try {
+            // Save source preview PNG for instant Before/After toggle (and server upload if preferred)
+            File srcFile = new File(expDir, "src_" + job.id + ".png");
+            saveBitmapPng(workBmp, srcFile);
+            job.srcPreviewFile = srcFile;
+
+            UpscaleResult res = null;
+            if (job.preferServer && serverSrUrl != null && !serverSrUrl.isEmpty() && Math.abs(job.scale - 2.0f) < 0.05f) {
+                job.progressText = "请求 .18 服务端 0.75B 超分…";
+                activeProgress = "实验 SR: 请求 .18 服务端…";
+                notifyChanged();
+                long t0 = System.currentTimeMillis();
+                byte[] srvPng = SrClient.upscale2xSync(serverSrUrl, srcFile);
+                if (srvPng != null && srvPng.length > 4096) {
+                    BitmapFactory.Options bo = new BitmapFactory.Options();
+                    bo.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(srvPng, 0, srvPng.length, bo);
+                    int dt = (int) (System.currentTimeMillis() - t0);
+                    res = new UpscaleResult(srvPng, workBmp.getWidth(), workBmp.getHeight(),
+                            bo.outWidth > 0 ? bo.outWidth : workBmp.getWidth() * 2,
+                            bo.outHeight > 0 ? bo.outHeight : workBmp.getHeight() * 2,
+                            0, 0, 0, 0, dt, ".18 服务端 0.75B");
+                }
+            }
+
+            if (res == null) {
+                res = runLocalOnBitmap(workBmp, job.scale, job.colorFix, p -> {
+                    job.progressText = p;
+                    activeProgress = "本地 NPU 超分: " + p;
+                    notifyChanged();
+                });
+            }
+
+            if (res == null || res.pngBytes == null) {
+                job.status = ExpJob.STATUS_FAILED;
+                job.error = lastError != null ? lastError : "超分失败";
+                job.progressText = job.error;
+                notifyChanged();
+                return;
+            }
+
+            File outFile = new File(expDir, "sr_" + job.id + ".png");
+            FeedStore.writeAtomic(outFile, res.pngBytes);
+            job.outPngFile = outFile;
+            job.summary = res.summaryLine();
+            lastTimingSummary = job.summary;
+
+            if (job.autoSaveGallery) {
+                job.savedToGallery = saveExpPngToGallery(appCtx, job.label, res.pngBytes);
+            }
+
+            job.status = ExpJob.STATUS_DONE;
+            job.progressText = job.savedToGallery ? "完成 · 已存相册" : "完成";
+            notifyChanged();
+        } catch (Throwable t) {
+            job.status = ExpJob.STATUS_FAILED;
+            job.error = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            job.progressText = job.error;
+            lastError = job.error;
+            notifyChanged();
+        } finally {
+            workBmp.recycle();
+        }
+    }
+
+    private UpscaleResult runLocalOnBitmap(Bitmap srcBmp, float scale, boolean colorFix, ProgressCallback progCb) {
+        if (!LocalSrNative.isLibraryAvailable()) {
+            lastError = "当前设备不支持 libkfsr.so (" + LocalSrNative.getLibraryError() + ")";
+            return null;
+        }
+        synchronized (nativeLock) {
+            if (!LocalSrNative.nativeIsLoaded()) {
+                File[] models = ensureModelsExtracted(progCb);
+                if (models == null) return null;
+                loading = true;
+                String loadMsg = "正在加载 0.34B QNN 模型到 NPU…";
+                activeProgress = loadMsg;
+                if (progCb != null) progCb.onProgress(loadMsg);
+                notifyChanged();
+                try {
+                    String libDir = appCtx.getApplicationInfo().nativeLibraryDir;
+                    String initErr = LocalSrNative.nativeInit(
+                            libDir,
+                            models[0].getAbsolutePath(),
+                            models[1].getAbsolutePath(),
+                            models[2].getAbsolutePath()
+                    );
+                    if (initErr != null) {
+                        lastError = "NPU 初始化失败: " + initErr;
+                        return null;
+                    }
+                } finally {
+                    loading = false;
+                }
+            }
+
+            int sw = srcBmp.getWidth();
+            int sh = srcBmp.getHeight();
+            int dw = Math.max(64, Math.round(sw * scale));
+            int dh = Math.max(64, Math.round(sh * scale));
+
+            byte[] srcRgb = bitmapToRgbBytes(srcBmp);
+            byte[] outRgb = new byte[dw * dh * 3];
+            int[] stats = new int[7];
+
+            if (progCb != null) progCb.onProgress("NPU 推理中…");
+            activeProgress = "本地 NPU 2×超分中…";
+            notifyChanged();
+
+            String err = LocalSrNative.nativeUpscaleRgb(
+                    srcRgb, sw, sh, scale, colorFix, outRgb, stats,
+                    (done, total) -> {
+                        String p = "tile " + done + "/" + total;
+                        activeProgress = "本地 NPU 超分 (" + p + ")";
+                        if (progCb != null) progCb.onProgress(p);
+                        notifyChanged();
+                    }
+            );
+            if (err != null) {
+                lastError = "NPU 推理失败: " + err;
+                return null;
+            }
+
+            if (progCb != null) progCb.onProgress("编码 PNG…");
+            Bitmap outBmp = rgbBytesToBitmap(outRgb, dw, dh);
+            byte[] pngBytes;
+            try {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream(dw * dh / 2);
+                outBmp.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                pngBytes = bo.toByteArray();
+            } finally {
+                outBmp.recycle();
+            }
+
+            UpscaleResult r = new UpscaleResult(
+                    pngBytes, sw, sh, stats[0], stats[1], stats[2],
+                    stats[3], stats[4], stats[5], stats[6], "本地 NPU 0.34B");
+            lastTimingSummary = r.summaryLine();
+            lastError = null;
+            return r;
+        }
+    }
+
+    private File[] ensureModelsExtracted(ProgressCallback progCb) {
+        File dir = new File(appCtx.getNoBackupFilesDir(), MODEL_DIR_NAME);
+        dir.mkdirs();
+        String[] names = new String[]{MODEL_ENC, MODEL_DIT, MODEL_DEC};
+        File[] out = new File[3];
+        AssetManager am = appCtx.getAssets();
+
+        extracting = true;
+        try {
+            for (int i = 0; i < names.length; i++) {
+                String assetPath = ASSET_DIR + "/" + names[i];
+                File dst = new File(dir, names[i]);
+                long expectedLen = -1L;
+                try (AssetFileDescriptor afd = am.openFd(assetPath)) {
+                    expectedLen = afd.getLength();
+                } catch (Exception ignored) {
+                }
+                if (dst.isFile() && dst.length() > 1024L && (expectedLen <= 0L || dst.length() == expectedLen)) {
+                    out[i] = dst;
+                    continue;
+                }
+                String msg = "首次解压本地模型 (" + (i + 1) + "/3)…";
+                activeProgress = msg;
+                if (progCb != null) progCb.onProgress(msg);
+                notifyChanged();
+
+                File tmp = new File(dir, names[i] + ".part");
+                try (InputStream in = am.open(assetPath); FileOutputStream fos = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[262144];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete();
+                    lastError = "模型解压落盘失败: " + names[i];
+                    return null;
+                }
+                out[i] = dst;
+            }
+            return out;
+        } catch (Throwable t) {
+            lastError = "解压模型失败: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+            return null;
+        } finally {
+            extracting = false;
+        }
+    }
+
+    private void scheduleIdleUnload() {
+        ui.removeCallbacks(idleUnloadTick);
+        ui.postDelayed(idleUnloadTick, IDLE_UNLOAD_MS);
+    }
+
+    private void notifyChanged() {
+        ui.post(() -> {
+            for (StateListener l : listeners) {
+                try { l.onLocalSrStateChanged(); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private Bitmap decodeFileBitmap(File f) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Bitmap decodeUriBitmap(Uri uri) {
+        if (uri == null) return null;
+        ContentResolver cr = appCtx.getContentResolver();
+        try {
+            ImageDecoder.Source src = ImageDecoder.createSource(cr, uri);
+            return ImageDecoder.decodeBitmap(src, (decoder, info, s) -> {
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setMutableRequired(false);
+            });
+        } catch (Throwable ignored) {
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                return BitmapFactory.decodeStream(in, null, opts);
+            } catch (Throwable ignored2) {
+                return null;
+            }
+        }
+    }
+
+    private static Bitmap capInputForOutputLimit(Bitmap src, float scale, int maxOutLongEdge) {
+        int sw = src.getWidth(), sh = src.getHeight();
+        int maxIn = Math.max(256, Math.round(maxOutLongEdge / Math.max(1.0f, scale)));
+        int longEdge = Math.max(sw, sh);
+        if (longEdge <= maxIn) return src;
+        float r = (float) maxIn / (float) longEdge;
+        int nw = Math.max(64, Math.round(sw * r));
+        int nh = Math.max(64, Math.round(sh * r));
+        return Bitmap.createScaledBitmap(src, nw, nh, true);
+    }
+
+    private static byte[] bitmapToRgbBytes(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        byte[] rgb = new byte[w * h * 3];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            rgb[i * 3]     = (byte) ((c >> 16) & 0xFF);
+            rgb[i * 3 + 1] = (byte) ((c >> 8) & 0xFF);
+            rgb[i * 3 + 2] = (byte) (c & 0xFF);
+        }
+        return rgb;
+    }
+
+    private static Bitmap rgbBytesToBitmap(byte[] rgb, int w, int h) {
+        int[] px = new int[w * h];
+        for (int i = 0; i < px.length; i++) {
+            int r = rgb[i * 3] & 0xFF;
+            int g = rgb[i * 3 + 1] & 0xFF;
+            int b = rgb[i * 3 + 2] & 0xFF;
+            px[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+    }
+
+    private static void saveBitmapPng(Bitmap bmp, File dst) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream(256 * 1024);
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, bo);
+        FeedStore.writeAtomic(dst, bo.toByteArray());
+    }
+
+    static boolean saveExpPngToGallery(Context ctx, String label, byte[] pngBytes) {
+        if (pngBytes == null || pngBytes.length == 0) return false;
+        String safe = (label == null ? "sr" : label).replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safe.length() > 32) safe = safe.substring(0, 32);
+        String name = "animit_lab_" + System.currentTimeMillis() + "_" + safe + "_sr2x.png";
+        Uri uri = null;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
+            cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+            uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return false;
+            try (OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new java.io.IOException("null OutputStream");
+                out.write(pngBytes);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            ctx.getContentResolver().update(uri, done, null, null);
+            return true;
+        } catch (Exception e) {
+            if (uri != null) {
+                try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+            }
+            return false;
+        }
+    }
+}

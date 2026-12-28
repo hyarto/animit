@@ -1,6 +1,8 @@
 package com.hyarto.animit.remote;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -8,6 +10,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,11 +36,12 @@ import java.util.concurrent.Executors;
 
 /**
  * Top-level Activity coordinator for Animit Remote.
- * Long-lived background singletons (FeedStore, SyncManager, HqFetcher, AutoSaveManager)
+ * Long-lived background singletons (FeedStore, SyncManager, HqFetcher, LocalSrEngine, AutoSaveManager)
  * live in AnimitApp and stay alive under BackgroundWorkService's persistent notification.
  */
 public class MainActivity extends Activity implements AnimitApp.UiListener {
     private static final int REQ_POST_NOTIFICATIONS = 101;
+    private static final int REQ_PICK_SR_IMAGES = 202;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
@@ -52,6 +56,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private UiKit uiKit;
     private ViewerController viewer;
     private SettingsDrawerController settings;
+    private SrTabController srTab;
     private FeedAdapter adapter;
 
     private List<FeedItem> displayItems = new ArrayList<>();
@@ -59,17 +64,19 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private final HashSet<String> displayedIds = new HashSet<>();
 
     private boolean onlyMarked = false;
+    private boolean srTabMode = false;
     private boolean onlyKeepers = false;
     private boolean shuffled = false;
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
 
-    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, chipStyleInit = false;
+    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, lastSrTabOn = false, chipStyleInit = false;
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
 
+    private FrameLayout feedWrap;
     private ListView list;
-    private TextView statusTv, modeChip, keeperChip, orderChip, layoutBtn;
+    private TextView statusTv, modeChip, srTabChip, keeperChip, orderChip, layoutBtn;
     private TextView clearSeenChip, exportMarkedChip, retrySaveChip, emptyHint;
     private PulseDot statusDot;
     private ScaleGestureDetector pinch;
@@ -114,6 +121,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         buildUi();
         app.setUiListener(this);
         app.setActiveViewerProvider(() -> viewer != null ? viewer.getActiveItemId() : null);
+        srTab.attach();
         rebuildDisplay();
         updateStatusLine();
         requestNotificationPermissionIfNeeded();
@@ -131,6 +139,37 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         }
     }
 
+    private void launchSrImagePicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(Intent.createChooser(intent, "选择要 2× 超分的图片"), REQ_PICK_SR_IMAGES);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开图片选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_SR_IMAGES && resultCode == RESULT_OK && data != null) {
+            ArrayList<Uri> picked = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) picked.add(u);
+                }
+            } else if (data.getData() != null) {
+                picked.add(data.getData());
+            }
+            if (!picked.isEmpty() && srTab != null) {
+                srTab.onImagesPicked(picked);
+            }
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         app.setUiListener(this);
@@ -143,6 +182,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         }
         updateChipLabels();
         updateStatusLine();
+        if (srTab != null && srTabMode) srTab.refresh();
     }
 
     @Override protected void onPause() {
@@ -156,10 +196,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         ui.removeCallbacksAndMessages(null);
         app.setUiListener(null);
         app.setActiveViewerProvider(null);
+        if (srTab != null) srTab.detach();
         if (viewer != null) viewer.shutdown();
         decodePool.shutdownNow();
-        // NOTE: Do NOT shut down app.sync / app.autoSave / app.hqFetcher / app.store here!
-        // They stay alive under BackgroundWorkService so downloads & 2x SR finish in background.
     }
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -176,13 +215,17 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             settings.close();
             return;
         }
+        if (srTabMode) {
+            setSrTabMode(false);
+            return;
+        }
         super.onBackPressed();
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewer != null && viewer.isVisible()) {
             if (viewer.handleDispatchTouch(ev)) return true;
-        } else if (settings == null || !settings.isVisible()) {
+        } else if (!srTabMode && (settings == null || !settings.isVisible())) {
             pinch.onTouchEvent(ev);
         }
         return super.dispatchTouchEvent(ev);
@@ -198,7 +241,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         main.setOrientation(LinearLayout.VERTICAL);
         main.addView(buildHeader());
 
-        FrameLayout feedWrap = new FrameLayout(this);
+        FrameLayout bodyStack = new FrameLayout(this);
+
+        feedWrap = new FrameLayout(this);
         list = new ListView(this);
         list.setDivider(null);
         list.setDividerHeight(0);
@@ -255,7 +300,14 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         feedWrap.addView(emptyHint, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        main.addView(feedWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        bodyStack.addView(feedWrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        srTab = new SrTabController(this, app, uiKit, app.localSr, decodePool, ui, this::launchSrImagePicker);
+        bodyStack.addView(srTab.buildView(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        main.addView(bodyStack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         rootFrame.addView(main, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -340,11 +392,16 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         chips.setGravity(Gravity.CENTER_VERTICAL);
 
         modeChip = uiKit.pill("Feed", UiKit.ACCENT, Color.WHITE, () -> {
+            if (srTabMode) {
+                setSrTabMode(false);
+                return;
+            }
             onlyMarked = !onlyMarked;
             updateChipLabels();
             rebuildDisplay();
             animateListSwap();
         });
+        srTabChip = uiKit.pill("✦ 实验 SR", UiKit.SURFACE2, UiKit.TEXT, () -> setSrTabMode(!srTabMode));
         keeperChip = uiKit.pill("★ 精选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             onlyKeepers = !onlyKeepers;
             prefs.setOnlyKeepers(onlyKeepers);
@@ -372,6 +429,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         retrySaveChip = uiKit.pill("↻ 重试存图", 0xFF7c2d12, 0xFFfde68a, this::retryFailedAutoSaves);
 
         uiKit.addChip(chips, modeChip);
+        uiKit.addChip(chips, srTabChip);
         uiKit.addChip(chips, keeperChip);
         uiKit.addChip(chips, orderChip);
         uiKit.addChip(chips, layoutBtn);
@@ -381,6 +439,14 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         hsv.addView(chips);
         header.addView(hsv);
         return header;
+    }
+
+    private void setSrTabMode(boolean on) {
+        if (srTabMode == on) return;
+        srTabMode = on;
+        if (feedWrap != null) feedWrap.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (srTab != null) srTab.setVisible(on);
+        updateChipLabels();
     }
 
     // --------------------------------------------------------- Feed State & Actions
@@ -470,13 +536,29 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
 
     private void updateChipLabels() {
         modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed (" + store.unseenLocalCount() + ")");
-        if (!chipStyleInit || lastModeChipMarked != onlyMarked) {
-            modeChip.setBackground(uiKit.ripple(
-                    onlyMarked ? uiKit.rounded(0xFFd63384, 20) : uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2), 20));
+        if (!chipStyleInit || lastModeChipMarked != onlyMarked || lastSrTabOn != srTabMode) {
+            if (srTabMode) {
+                modeChip.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE2, 20), 20));
+                modeChip.setTextColor(UiKit.TEXT);
+            } else {
+                modeChip.setBackground(uiKit.ripple(
+                        onlyMarked ? uiKit.rounded(0xFFd63384, 20) : uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2), 20));
+                modeChip.setTextColor(Color.WHITE);
+            }
+            if (srTabChip != null) {
+                srTabChip.setBackground(uiKit.ripple(
+                        srTabMode ? uiKit.gradient(20, UiKit.ACCENT2, UiKit.ACCENT) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+                srTabChip.setTextColor(srTabMode ? Color.WHITE : UiKit.TEXT);
+            }
             lastModeChipMarked = onlyMarked;
+            lastSrTabOn = srTabMode;
+        }
+        if (srTabChip != null) {
+            int p = app.localSr != null ? app.localSr.getPendingCount() : 0;
+            srTabChip.setText(p > 0 ? ("✦ 实验 SR (" + p + ")") : "✦ 实验 SR");
         }
         if (keeperChip != null) {
-            keeperChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
+            keeperChip.setVisibility((srTabMode || onlyMarked) ? View.GONE : View.VISIBLE);
             keeperChip.setText(onlyKeepers ? "★ 仅精选" : "★ 精选");
             if (!chipStyleInit || lastKeeperChipOn != onlyKeepers) {
                 keeperChip.setBackground(uiKit.ripple(
@@ -486,16 +568,18 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             }
         }
         chipStyleInit = true;
+        orderChip.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
         orderChip.setText(shuffled ? "Shuffle" : "Oldest");
+        layoutBtn.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
         layoutBtn.setText("x" + cols);
-        if (clearSeenChip != null) clearSeenChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
+        if (clearSeenChip != null) clearSeenChip.setVisibility((srTabMode || onlyMarked) ? View.GONE : View.VISIBLE);
         if (exportMarkedChip != null) {
-            exportMarkedChip.setVisibility(onlyMarked ? View.VISIBLE : View.GONE);
+            exportMarkedChip.setVisibility((!srTabMode && onlyMarked) ? View.VISIBLE : View.GONE);
             exportMarkedChip.setText(autoSave.isBatchExporting() ? "导出中…" : "↓ 导出高清");
         }
         if (retrySaveChip != null) {
             int fc = store.autoSaveFailedCount();
-            retrySaveChip.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
+            retrySaveChip.setVisibility((!srTabMode && fc > 0) ? View.VISIBLE : View.GONE);
             if (fc > 0) retrySaveChip.setText("↻ 重试存图 (" + fc + ")");
         }
     }
@@ -504,10 +588,12 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         int n = store.localCount();
         long mb = store.localBytes() / (1024L * 1024L);
         int failCnt = store.autoSaveFailedCount();
+        String localProg = app.localSr != null ? app.localSr.getActiveProgress() : null;
         String msg;
         if (app.batchExportMsg != null) msg = app.batchExportMsg;
         else if (app.syncMsg != null) msg = app.syncMsg;
         else if (app.autoSaveMsg != null) msg = app.autoSaveMsg;
+        else if (localProg != null) msg = localProg;
         else if (app.autoSaveDoneMsg != null) msg = app.autoSaveDoneMsg;
         else if (app.remoteOnline) {
             msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB"
@@ -517,10 +603,15 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             msg = "Offline · " + n + " cached · " + mb + " MB" + (failCnt > 0 ? (" · 存图待重试 " + failCnt) : "");
         }
         statusTv.setText(msg);
-        if (app.remoteSyncing || app.autoSaveMsg != null || app.batchExportMsg != null) statusDot.set(UiKit.WARN_AMBER, true, 850);
-        else if (failCnt > 0) statusDot.set(UiKit.WARN_ORANGE, true, 1600);
-        else if (app.remoteOnline) statusDot.set(UiKit.OK_GREEN, true, 2200);
-        else statusDot.set(UiKit.ERR_RED, false, 1600);
+        if (app.remoteSyncing || app.autoSaveMsg != null || app.batchExportMsg != null || localProg != null) {
+            statusDot.set(UiKit.WARN_AMBER, true, 850);
+        } else if (failCnt > 0) {
+            statusDot.set(UiKit.WARN_ORANGE, true, 1600);
+        } else if (app.remoteOnline) {
+            statusDot.set(UiKit.OK_GREEN, true, 2200);
+        } else {
+            statusDot.set(UiKit.ERR_RED, false, 1600);
+        }
         if (settings != null) settings.refreshUi();
     }
 

@@ -6,3 +6,4 @@ setup.sh
 manifest*.json
 *.part
 install_android.log
+app/assets/sr_models/

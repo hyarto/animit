@@ -24,6 +24,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     FeedStore store;
     SyncManager sync;
     HqFetcher hqFetcher;
+    LocalSrEngine localSr;
     AutoSaveManager autoSave;
 
     volatile boolean remoteOnline = false;
@@ -51,14 +52,21 @@ public final class AnimitApp extends Application implements SyncManager.Listener
         store = new FeedStore(this);
         sync = new SyncManager(this, store, prefs.getServerUrl(), this);
         hqFetcher = new HqFetcher(store);
+        localSr = new LocalSrEngine(this, ui);
+        localSr.addListener(() -> {
+            BackgroundWorkService.syncState(AnimitApp.this);
+            notifyUiState();
+        });
         autoSave = new AutoSaveManager(
-                this, store, hqFetcher, sync, ui,
+                this, store, hqFetcher, sync, localSr, ui,
                 () -> {
                     AutoSaveManager.ActiveViewerProvider p = activeViewerProvider;
                     return p != null ? p.getActiveViewerItemId() : null;
                 },
                 this,
-                prefs.isAutoSaveOnMark(), prefs.isAutoSrOnMark(), prefs.getSrServerUrl()
+                prefs.isAutoSaveOnMark(), prefs.isAutoSrOnMark(),
+                prefs.isLocalSrFallback(), prefs.isPreferLocalSr(),
+                prefs.getSrServerUrl()
         );
         sync.registerWifiCallback();
     }
@@ -87,7 +95,9 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     }
 
     boolean isWorkingNow() {
-        return remoteSyncing || (autoSave != null && autoSave.isWorking());
+        return remoteSyncing
+                || (autoSave != null && autoSave.isWorking())
+                || (localSr != null && localSr.isBusy());
     }
 
     boolean hasActiveForegroundWork() {
@@ -104,6 +114,9 @@ public final class AnimitApp extends Application implements SyncManager.Listener
         if (autoSaveMsg != null) {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(autoSaveMsg);
+        } else if (localSr != null && localSr.getActiveProgress() != null) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(localSr.getActiveProgress());
         }
         if (sb.length() == 0) {
             if (bgKeepAlive) {

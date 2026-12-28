@@ -30,7 +30,7 @@ final class SrClient {
             conn = (HttpURLConnection) new URL(ep).openConnection();
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
-            conn.setConnectTimeout(5000);
+            conn.setConnectTimeout(2500);
             conn.setReadTimeout(45000);
             conn.setFixedLengthStreamingMode(srcBytes.length);
             conn.setRequestProperty("Content-Type", "application/octet-stream");

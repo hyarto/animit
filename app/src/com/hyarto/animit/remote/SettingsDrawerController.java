@@ -47,7 +47,7 @@ final class SettingsDrawerController {
     private FrameLayout settingsLayer;
     private LinearLayout settingsSheet;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, bgKeepAliveBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, bgKeepAliveBtn;
     private TextView autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
     private TextView[] hapticBtns;
     private boolean remotePrefEnabled = false;
@@ -257,6 +257,26 @@ final class SettingsDrawerController {
         body.addView(asRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout localSrRow = new LinearLayout(ctx);
+        localSrRow.setGravity(Gravity.CENTER_VERTICAL);
+        localSrRow.setPadding(0, uiKit.dp(6), 0, 0);
+        localFallbackBtn = uiKit.pill("断网本地 NPU 超分: 开", UiKit.SURFACE2, Color.WHITE, () -> {
+            boolean next = !autoSave.isLocalSrFallback();
+            prefs.setLocalSrFallback(next);
+            autoSave.setLocalSrFallback(next);
+            updateAutoSaveUi();
+        });
+        preferLocalBtn = uiKit.pill("优先本地 0.34B: 关", UiKit.SURFACE2, UiKit.TEXT, () -> {
+            boolean next = !autoSave.isPreferLocalSr();
+            prefs.setPreferLocalSr(next);
+            autoSave.setPreferLocalSr(next);
+            updateAutoSaveUi();
+        });
+        uiKit.addChip(localSrRow, localFallbackBtn);
+        localSrRow.addView(preferLocalBtn);
+        body.addView(localSrRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         autoSaveInfoTv = uiKit.tv("", 11.5f, UiKit.MUTED);
         autoSaveInfoTv.setPadding(uiKit.dp(2), uiKit.dp(5), uiKit.dp(2), uiKit.dp(2));
         body.addView(autoSaveInfoTv);
@@ -420,6 +440,20 @@ final class SettingsDrawerController {
             autoSrBtn.setBackground(uiKit.ripple(
                     srOn ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
             autoSrBtn.setTextColor(srOn ? Color.WHITE : UiKit.TEXT);
+        }
+        if (localFallbackBtn != null) {
+            boolean fbOn = autoSave.isLocalSrFallback();
+            localFallbackBtn.setText(fbOn ? "断网本地 NPU 超分: 开" : "断网本地 NPU 超分: 关");
+            localFallbackBtn.setBackground(uiKit.ripple(
+                    fbOn ? uiKit.rounded(0xFF059669, 20) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+            localFallbackBtn.setTextColor(fbOn ? Color.WHITE : UiKit.TEXT);
+        }
+        if (preferLocalBtn != null) {
+            boolean plOn = autoSave.isPreferLocalSr();
+            preferLocalBtn.setText(plOn ? "优先本地 0.34B: 开" : "优先本地 0.34B: 关");
+            preferLocalBtn.setBackground(uiKit.ripple(
+                    plOn ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+            preferLocalBtn.setTextColor(plOn ? Color.WHITE : UiKit.TEXT);
         }
         if (autoSaveInfoTv != null) {
             if (q > 0 && fc > 0) autoSaveInfoTv.setText("队列 " + q + " · 失败 " + fc);

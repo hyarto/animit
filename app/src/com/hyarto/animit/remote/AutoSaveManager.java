@@ -33,6 +33,7 @@ final class AutoSaveManager {
     private final FeedStore store;
     private final HqFetcher hqFetcher;
     private final SyncManager sync;
+    private final LocalSrEngine localSr;
     private final Handler ui;
     private final Listener listener;
     private final ActiveViewerProvider activeViewer;
@@ -46,25 +47,33 @@ final class AutoSaveManager {
 
     private volatile boolean autoSaveOnMark;
     private volatile boolean autoSrOnMark;
+    private volatile boolean localSrFallback;
+    private volatile boolean preferLocalSr;
     private volatile String srServerUrl;
 
     AutoSaveManager(Context ctx, FeedStore store, HqFetcher hqFetcher, SyncManager sync,
-                    Handler ui, ActiveViewerProvider activeViewer, Listener listener,
-                    boolean autoSaveOnMark, boolean autoSrOnMark, String srServerUrl) {
+                    LocalSrEngine localSr, Handler ui, ActiveViewerProvider activeViewer, Listener listener,
+                    boolean autoSaveOnMark, boolean autoSrOnMark, boolean localSrFallback,
+                    boolean preferLocalSr, String srServerUrl) {
         this.appCtx = ctx.getApplicationContext();
         this.store = store;
         this.hqFetcher = hqFetcher;
         this.sync = sync;
+        this.localSr = localSr;
         this.ui = ui;
         this.activeViewer = activeViewer;
         this.listener = listener;
         this.autoSaveOnMark = autoSaveOnMark;
         this.autoSrOnMark = autoSrOnMark;
+        this.localSrFallback = localSrFallback;
+        this.preferLocalSr = preferLocalSr;
         this.srServerUrl = SrClient.normUrl(srServerUrl);
     }
 
     boolean isAutoSaveOnMark() { return autoSaveOnMark; }
     boolean isAutoSrOnMark() { return autoSrOnMark; }
+    boolean isLocalSrFallback() { return localSrFallback; }
+    boolean isPreferLocalSr() { return preferLocalSr; }
     String getSrServerUrl() { return srServerUrl; }
     boolean isBatchExporting() { return batchExporting.get(); }
     boolean isWorking() { return queueRunning.get() || batchExporting.get() || manualSaving.get() > 0; }
@@ -78,6 +87,14 @@ final class AutoSaveManager {
 
     void setAutoSrOnMark(boolean enabled) {
         this.autoSrOnMark = enabled;
+    }
+
+    void setLocalSrFallback(boolean enabled) {
+        this.localSrFallback = enabled;
+    }
+
+    void setPreferLocalSr(boolean enabled) {
+        this.preferLocalSr = enabled;
     }
 
     void setSrServerUrl(String url) {
@@ -151,16 +168,31 @@ final class AutoSaveManager {
                             hadHq = hqFetcher.ensureHqSync(it, sync.getServerUrl());
                         }
 
-                        // 2. Legacy non-SR item: optionally 2x SR via Box #5 (.18)
-                        //    Skip double-SR for native server-SR'd items (+kf_sr2x or >=960x1600)
+                        // 2. Legacy non-SR item: optionally 2x SR via Box #5 (.18), falling back automatically
+                        //    to on-device Snapdragon NPU Mini-SR (0.34B-VTCM-GAN) when server is unreachable!
+                        //    Skip double-SR for native server-SR'd items (+kf_sr2x or >=960x1600).
                         if (autoSrOnMark && !it.isAlreadySr()) {
                             File srcFile = hadHq ? store.hqFileFor(it) : store.fileFor(it);
                             if (srcFile != null && srcFile.isFile()) {
-                                postProgress("后台 2×超分 (队列 " + remaining + ")…");
-                                byte[] srPng = SrClient.upscale2xSync(srServerUrl, srcFile);
+                                byte[] srPng = null;
+                                boolean usedLocal = false;
+
+                                if (!preferLocalSr) {
+                                    postProgress("后台 2×超分 (队列 " + remaining + ")…");
+                                    srPng = SrClient.upscale2xSync(srServerUrl, srcFile);
+                                }
+                                if (srPng == null && (preferLocalSr || localSrFallback) && localSr != null) {
+                                    usedLocal = true;
+                                    LocalSrEngine.UpscaleResult lr = localSr.upscaleFileSync(
+                                            srcFile, 2.0f, true,
+                                            p -> postProgress("本地 NPU 2×超分 (队列 " + remaining + " · " + p + ")…"));
+                                    if (lr != null) srPng = lr.pngBytes;
+                                }
+
                                 if (srPng != null) {
+                                    String suffix = usedLocal ? "_sr2x_local" : "_sr2x";
                                     String srSaved = FeedStore.saveBytesToGallery(
-                                            appCtx, it, srPng, "_sr2x", ".png", "image/png");
+                                            appCtx, it, srPng, suffix, ".png", "image/png");
                                     if (srSaved != null) {
                                         store.markExported(it.id);
                                         store.clearAutoSaveFailed(id);
@@ -181,7 +213,10 @@ final class AutoSaveManager {
                                             savedFallback++;
                                         }
                                     }
-                                    store.recordAutoSaveFailed(id, hadHq ? "2×超分未连上(已先存原图)" : "2×超分未连上(已先存缓存)");
+                                    String errHint = usedLocal && localSr != null && localSr.getLastError() != null
+                                            ? ("本地/服务端超分失败: " + localSr.getLastError())
+                                            : (hadHq ? "2×超分未连上(已先存原图)" : "2×超分未连上(已先存缓存)");
+                                    store.recordAutoSaveFailed(id, errHint);
                                     store.removeFromAutoSaveQueue(id);
                                     failedCount++;
                                     madeProgress = true;
@@ -275,8 +310,15 @@ final class AutoSaveManager {
                     if (autoSrOnMark && !it.isAlreadySr()) {
                         File srcFile = hadHq ? store.hqFileFor(it) : store.fileFor(it);
                         if (srcFile != null && srcFile.isFile()) {
-                            byte[] srPng = SrClient.upscale2xSync(srServerUrl, srcFile);
-                            if (srPng != null && FeedStore.saveBytesToGallery(appCtx, it, srPng, "_sr2x", ".png", "image/png") != null) {
+                            byte[] srPng = preferLocalSr ? null : SrClient.upscale2xSync(srServerUrl, srcFile);
+                            boolean usedLocal = false;
+                            if (srPng == null && (preferLocalSr || localSrFallback) && localSr != null) {
+                                usedLocal = true;
+                                LocalSrEngine.UpscaleResult lr = localSr.upscaleFileSync(srcFile, 2.0f, true, null);
+                                if (lr != null) srPng = lr.pngBytes;
+                            }
+                            if (srPng != null && FeedStore.saveBytesToGallery(
+                                    appCtx, it, srPng, usedLocal ? "_sr2x_local" : "_sr2x", ".png", "image/png") != null) {
                                 ok++;
                                 srCount++;
                                 store.markExported(it.id);
