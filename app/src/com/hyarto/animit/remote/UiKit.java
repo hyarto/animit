@@ -1,0 +1,128 @@
+package com.hyarto.animit.remote;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** Shared dark theme palette, motion curves, and lightweight View/Drawable factories. */
+final class UiKit {
+    static final int BG = 0xFF0c0c11;
+    static final int SURFACE = 0xFF16161e;
+    static final int SURFACE2 = 0xFF22222d;
+    static final int ACCENT = 0xFFff6fa5;
+    static final int ACCENT2 = 0xFF8f7bff;
+    static final int TEXT = 0xFFeeedf6;
+    static final int MUTED = 0xFF8b8ba3;
+    static final int OK_GREEN = 0xFF5be3a0;
+    static final int WARN_AMBER = 0xFFffc14d;
+    static final int WARN_ORANGE = 0xFFfb923c;
+    static final int ERR_RED = 0xFFff5c5c;
+
+    static final PathInterpolator EASE_OUT = new PathInterpolator(0.2f, 1f, 0.32f, 1f);
+    static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
+    static final OvershootInterpolator SPRING_POP = new OvershootInterpolator(1.7f);
+
+    private final Context ctx;
+    private final float density;
+    private final Haptics haptics;
+
+    UiKit(Context ctx, Haptics haptics) {
+        this.ctx = ctx;
+        this.density = ctx.getResources().getDisplayMetrics().density;
+        this.haptics = haptics;
+    }
+
+    int dp(float v) {
+        return Math.round(v * density);
+    }
+
+    GradientDrawable rounded(int color, float rDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(rDp));
+        return g;
+    }
+
+    GradientDrawable gradient(float rDp, int... colors) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors);
+        g.setCornerRadius(dp(rDp));
+        return g;
+    }
+
+    Drawable ripple(Drawable bg, float rDp) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), bg, rounded(Color.WHITE, rDp));
+    }
+
+    TextView tv(String text, float sp, int color) {
+        TextView x = new TextView(ctx);
+        x.setText(text);
+        x.setTextSize(sp);
+        x.setTextColor(color);
+        return x;
+    }
+
+    void pressable(View v) {
+        v.setOnTouchListener((x, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    x.animate().cancel();
+                    x.animate().scaleX(0.95f).scaleY(0.95f).setDuration(60).setInterpolator(EASE_OUT).start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    x.animate().cancel();
+                    x.animate().scaleX(1f).scaleY(1f).setDuration(145).setInterpolator(SPRING_POP).start();
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        });
+    }
+
+    TextView pill(String text, int bg, int fg, Runnable onClick) {
+        TextView x = tv(text, 12.5f, fg);
+        x.setGravity(Gravity.CENTER);
+        Drawable d = (bg == ACCENT) ? gradient(20, ACCENT, ACCENT2) : rounded(bg, 20);
+        x.setBackground(ripple(d, 20));
+        x.setPadding(dp(13), dp(7), dp(13), dp(7));
+        if (onClick != null) {
+            x.setOnClickListener(v -> {
+                if (haptics != null) haptics.tick(v);
+                onClick.run();
+            });
+        }
+        pressable(x);
+        return x;
+    }
+
+    void addChip(LinearLayout parent, View chip) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(8);
+        parent.addView(chip, lp);
+    }
+
+    void roundClip(View v, float rDp) {
+        final int rPx = dp(rDp);
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View x, Outline o) {
+                o.setRoundRect(0, 0, x.getWidth(), x.getHeight(), rPx);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+}

@@ -75,11 +75,20 @@ final class FeedItem {
         return hasHfArchive() ? (hfRepo + "/" + hfShard + " :: " + hfMember) : "";
     }
 
+    boolean isAlreadySr() {
+        if (model != null && (model.contains("kf_sr2x") || model.contains("sr2x"))) return true;
+        return width >= 960 || height >= 1600;
+    }
+
     String shortModel() {
-        if (model == null) return "SDXL";
-        if (model.contains("dmd2")) return "DMD2";
-        if (model.contains("intorealism")) return "v10";
-        return model;
+        if (model == null || model.isEmpty()) return "SDXL";
+        boolean sr = isAlreadySr();
+        String base;
+        if (model.contains("qwen_image_2_1")) base = "Qwen2.1";
+        else if (model.contains("dmd2")) base = "DMD2";
+        else if (model.contains("intorealism")) base = "v10";
+        else base = model.replace("+kf_sr2x", "");
+        return sr ? (base + "·2×SR") : base;
     }
 
     static FeedItem fromJson(JSONObject o) {

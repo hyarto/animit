@@ -90,9 +90,16 @@ final class SyncManager {
             if (netCb != null) {
                 ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) cm.unregisterNetworkCallback(netCb);
+                netCb = null;
             }
         } catch (Exception ignored) {
         }
+    }
+
+    void shutdown() {
+        unregisterWifiCallback();
+        syncExec.shutdownNow();
+        dlPool.shutdownNow();
     }
 
     void pushMarkAsync(String id, boolean marked) {

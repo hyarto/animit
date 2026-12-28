@@ -200,19 +200,6 @@ final class FeedStore {
             }
         } catch (Exception ignored) {
         }
-        autoSaveQueue.clear();
-        try {
-            if (autoSaveQueueFile.isFile()) {
-                JSONArray qarr = new JSONArray(readAll(autoSaveQueueFile));
-                for (int i = 0; i < qarr.length(); i++) {
-                    String qid = qarr.optString(i, "");
-                    if (!qid.isEmpty() && !exportedIds.contains(qid) && !autoSaveQueue.contains(qid)) {
-                        autoSaveQueue.add(qid);
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
         autoSaveFailed.clear();
         try {
             if (autoSaveFailedFile.isFile()) {
@@ -222,6 +209,20 @@ final class FeedStore {
                     String k = fk.next();
                     String r = fo.optString(k, "拉取失败");
                     if (!k.isEmpty()) autoSaveFailed.put(k, r);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        autoSaveQueue.clear();
+        try {
+            if (autoSaveQueueFile.isFile()) {
+                JSONArray qarr = new JSONArray(readAll(autoSaveQueueFile));
+                for (int i = 0; i < qarr.length(); i++) {
+                    String qid = qarr.optString(i, "");
+                    if (!qid.isEmpty() && (!exportedIds.contains(qid) || autoSaveFailed.containsKey(qid))
+                            && !autoSaveQueue.contains(qid)) {
+                        autoSaveQueue.add(qid);
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -246,12 +247,27 @@ final class FeedStore {
         return id != null && seenIds.contains(id);
     }
 
+    /** Lock-free seen marking for UI scroll / viewer threads (zero monitor contention). */
+    boolean markSeen(FeedItem item) {
+        if (item == null || item.id == null || item.id.isEmpty()) return false;
+        if (seenIds.add(item.id)) {
+            seenDirty.set(true);
+            if (hasLocalFile(item)) {
+                cachedUnseenCount.updateAndGet(cur -> cur > 0 ? cur - 1 : 0);
+            }
+            return true;
+        }
+        return false;
+    }
+
     boolean markSeen(String id) {
         if (id == null || id.isEmpty()) return false;
         if (seenIds.add(id)) {
             seenDirty.set(true);
-            int cur = cachedUnseenCount.get();
-            if (cur > 0) cachedUnseenCount.compareAndSet(cur, cur - 1);
+            FeedItem it = getById(id);
+            if (hasLocalFile(it)) {
+                cachedUnseenCount.updateAndGet(cur -> cur > 0 ? cur - 1 : 0);
+            }
             return true;
         }
         return false;
@@ -827,38 +843,56 @@ final class FeedStore {
         String ext = isPng ? ".png" : ".webp";
         String mime = isPng ? "image/png" : "image/webp";
         String suffix = isHq ? "_hq" : "";
+        Uri uri = null;
         try {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + suffix + ext);
             cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
             cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
-            Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+            uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) return null;
             try (InputStream in = new FileInputStream(f); OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new java.io.IOException("null OutputStream");
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            ctx.getContentResolver().update(uri, done, null, null);
             return isHq ? (isPng ? "HQ PNG" : "HQ WebP") : "WebP";
         } catch (Exception e) {
+            if (uri != null) {
+                try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+            }
             return null;
         }
     }
 
     static String saveBytesToGallery(Context ctx, FeedItem item, byte[] data, String suffix, String ext, String mime) {
         if (data == null || data.length == 0) return null;
+        Uri uri = null;
         try {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Images.Media.DISPLAY_NAME, "animit_" + item.seq + "_" + item.id + suffix + ext);
             cv.put(MediaStore.Images.Media.MIME_TYPE, mime);
             cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnimitRemote");
-            Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+            uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) return null;
             try (OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new java.io.IOException("null OutputStream");
                 out.write(data);
             }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            ctx.getContentResolver().update(uri, done, null, null);
             return "SR 2x PNG";
         } catch (Exception e) {
+            if (uri != null) {
+                try { ctx.getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+            }
             return null;
         }
     }

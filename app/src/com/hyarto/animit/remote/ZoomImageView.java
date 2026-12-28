@@ -23,7 +23,6 @@ final class ZoomImageView extends ImageView {
     private static final float DOUBLE_TAP_SCALE = 2.6f;
 
     private final Matrix drawMatrix = new Matrix();
-    private final float[] mVals = new float[9];
 
     private float baseScale = 1f;
     private float baseTx = 0f;

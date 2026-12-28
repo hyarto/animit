@@ -26,7 +26,7 @@ final class SrClient {
         try {
             byte[] srcBytes = readFileBytes(srcFile);
             if (srcBytes == null || srcBytes.length < 64) return null;
-            String ep = normUrl(srBaseUrl) + "/upscale?scale=2&format=png&adain=1";
+            String ep = normUrl(srBaseUrl) + "/upscale?format=png";
             conn = (HttpURLConnection) new URL(ep).openConnection();
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
@@ -65,9 +65,11 @@ final class SrClient {
                 if (code == 200) {
                     byte[] b = readStreamBytes(conn.getInputStream());
                     String s = b != null ? new String(b, "UTF-8") : "";
+                    String model = extractJsonStr(s, "model");
                     String temp = extractJsonNum(s, "temp_max_c");
                     String avg = extractJsonNum(s, "avg_total_ms");
-                    String msg = "\u2713 PiSA-SR \u5728\u7ebf" + (temp != null ? (" \u00b7 " + temp + "\u00b0C") : "")
+                    String label = (model != null && !model.isEmpty()) ? model : "KF-SR";
+                    String msg = "\u2713 " + label + " \u5728\u7ebf" + (temp != null ? (" \u00b7 " + temp + "\u00b0C") : "")
                             + (avg != null && !avg.equals("0.0") ? (" \u00b7 " + avg + "ms") : "");
                     cb.onResult(true, msg);
                 } else {
@@ -79,6 +81,17 @@ final class SrClient {
                 if (conn != null) conn.disconnect();
             }
         }).start();
+    }
+
+    private static String extractJsonStr(String json, String key) {
+        int i = json.indexOf("\"" + key + "\"");
+        if (i < 0) return null;
+        int c = json.indexOf(':', i);
+        if (c < 0) return null;
+        int q1 = json.indexOf('"', c + 1);
+        if (q1 < 0) return null;
+        int q2 = json.indexOf('"', q1 + 1);
+        return q2 > q1 ? json.substring(q1 + 1, q2) : null;
     }
 
     private static String extractJsonNum(String json, String key) {
