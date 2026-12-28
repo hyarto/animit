@@ -40,9 +40,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class LocalSrEngine {
     static final String ASSET_DIR = "sr_models";
     static final String MODEL_ENC = "pruned_flux_enc_576x704.bin";
-    static final String MODEL_DIT = "kf_student_034b_vtcm_gan_576x704.bin";
+    static final String MODEL_DIT = "kf_student_025b_k20_576x704.bin";
     static final String MODEL_DEC = "pyramid_tae_dec_576x704.bin";
-    private static final String MODEL_DIR_NAME = "sr_models_034b_v1";
+    private static final String MODEL_DIR_NAME = "sr_models_025b_k20_v2";
+    private static final String[] LEGACY_MODEL_DIRS = new String[]{"sr_models_034b_v1"};
     private static final long IDLE_UNLOAD_MS = 120_000L;
     private static final int MAX_OUT_LONG_EDGE = 2560;
 
@@ -78,7 +79,7 @@ final class LocalSrEngine {
         String summaryLine() {
             if (tiles > 0) {
                 return String.format(Locale.US,
-                        "%d×%d → %d×%d · %d tiles · %.2fs (Enc %.2fs + 0.34B %.2fs + PyrDec %.2fs)",
+                        "%d×%d → %d×%d · %d tiles · %.2fs (Enc %.2fs + 0.25B %.2fs + PyrDec %.2fs)",
                         inW, inH, outW, outH, tiles,
                         totalMs / 1000.0, encMs / 1000.0, ditMs / 1000.0, decMs / 1000.0);
             }
@@ -385,7 +386,7 @@ final class LocalSrEngine {
                 File[] models = ensureModelsExtracted(progCb);
                 if (models == null) return null;
                 loading = true;
-                String loadMsg = "正在加载 0.34B QNN 模型到 NPU…";
+                String loadMsg = "正在加载 0.25B-K20 QNN 模型到 NPU…";
                 activeProgress = loadMsg;
                 if (progCb != null) progCb.onProgress(loadMsg);
                 notifyChanged();
@@ -446,7 +447,7 @@ final class LocalSrEngine {
 
             UpscaleResult r = new UpscaleResult(
                     pngBytes, sw, sh, stats[0], stats[1], stats[2],
-                    stats[3], stats[4], stats[5], stats[6], "本地 NPU 0.34B");
+                    stats[3], stats[4], stats[5], stats[6], "本地 NPU 0.25B-K20");
             lastTimingSummary = r.summaryLine();
             lastError = null;
             return r;
@@ -454,7 +455,11 @@ final class LocalSrEngine {
     }
 
     private File[] ensureModelsExtracted(ProgressCallback progCb) {
-        File dir = new File(appCtx.getNoBackupFilesDir(), MODEL_DIR_NAME);
+        File nbRoot = appCtx.getNoBackupFilesDir();
+        for (String oldName : LEGACY_MODEL_DIRS) {
+            deleteRecursive(new File(nbRoot, oldName));
+        }
+        File dir = new File(nbRoot, MODEL_DIR_NAME);
         dir.mkdirs();
         String[] names = new String[]{MODEL_ENC, MODEL_DIT, MODEL_DEC};
         File[] out = new File[3];
@@ -499,6 +504,15 @@ final class LocalSrEngine {
         } finally {
             extracting = false;
         }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) {
+            for (File k : kids) deleteRecursive(k);
+        }
+        f.delete();
     }
 
     private void scheduleIdleUnload() {

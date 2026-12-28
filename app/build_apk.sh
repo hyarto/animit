@@ -12,7 +12,7 @@ QAIRT=${QAIRT_SDK_ROOT:-/home/dev/qnnproject/qairt/2.53.40.261203}
 ./build_native.sh
 
 # 2. Verify bundled QNN SR models exist in assets/sr_models/
-for m in pruned_flux_enc_576x704.bin kf_student_034b_vtcm_gan_576x704.bin pyramid_tae_dec_576x704.bin; do
+for m in pruned_flux_enc_576x704.bin kf_student_025b_k20_576x704.bin pyramid_tae_dec_576x704.bin; do
   [ -s "assets/sr_models/$m" ] || { echo "MISSING model asset: assets/sr_models/$m"; exit 1; }
 done
 
@@ -23,7 +23,7 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -A assets -0 .bin -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 17 --version-name 2.0.1 \
+  --version-code 18 --version-name 2.1.0 \
   -o build/base.apk
 
 # 4. Java -> DEX

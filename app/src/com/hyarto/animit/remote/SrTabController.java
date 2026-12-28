@@ -82,9 +82,9 @@ final class SrTabController implements LocalSrEngine.StateListener {
         topCard.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        statusTitleTv = uiKit.tv("本地 NPU Mini-SR · 0.34B-VTCM-GAN (实验)", 14f, UiKit.TEXT);
+        statusTitleTv = uiKit.tv("本地 NPU Mini-SR · 0.25B-K20-100k (实验)", 14f, UiKit.TEXT);
         statusTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        statusSubTv = uiKit.tv("PrunedFlux-Enc + 0.34B-GAN + PyramidTAE-Dec · 队列常驻不卸载", 11.5f, UiKit.MUTED);
+        statusSubTv = uiKit.tv("PrunedFlux-Enc + 0.25B-K20(4B蒸) + PyramidTAE-Dec · 队列常驻不卸载", 11.5f, UiKit.MUTED);
         titleCol.addView(statusTitleTv);
         titleCol.addView(statusSubTv);
         topCard.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -260,10 +260,10 @@ final class SrTabController implements LocalSrEngine.StateListener {
             statusTitleTv.setText("⚡ " + prog + (pending > 1 ? (" (余 " + pending + ")") : ""));
             statusTitleTv.setTextColor(UiKit.WARN_AMBER);
         } else if (loaded) {
-            statusTitleTv.setText("✓ 本地 NPU 已常驻 · 0.34B-VTCM-GAN 就绪");
+            statusTitleTv.setText("✓ 本地 NPU 已常驻 · 0.25B-K20-100k 就绪");
             statusTitleTv.setTextColor(UiKit.OK_GREEN);
         } else {
-            statusTitleTv.setText("本地 NPU Mini-SR · 0.34B-VTCM-GAN (实验)");
+            statusTitleTv.setText("本地 NPU Mini-SR · 0.25B-K20-100k (实验)");
             statusTitleTv.setTextColor(UiKit.TEXT);
         }
 
@@ -275,7 +275,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
             statusSubTv.setText("上次: " + sub);
             statusSubTv.setTextColor(UiKit.MUTED);
         } else {
-            statusSubTv.setText("PrunedFlux-Enc + 0.34B-GAN + PyramidTAE-Dec · 队列常驻不卸载");
+            statusSubTv.setText("PrunedFlux-Enc + 0.25B-K20(4B蒸) + PyramidTAE-Dec · 队列常驻不卸载");
             statusSubTv.setTextColor(UiKit.MUTED);
         }
 
