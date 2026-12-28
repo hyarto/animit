@@ -123,7 +123,13 @@ final class LocalSrEngine {
     private final Context appCtx;
     private final Handler ui;
     private final File expDir;
-    private final ExecutorService serialExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService serialExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "LocalSrWorker");
+        return t;
+    });
     private final Object nativeLock = new Object();
     private final AtomicInteger pendingJobs = new AtomicInteger(0);
     private final CopyOnWriteArrayList<StateListener> listeners = new CopyOnWriteArrayList<>();
@@ -219,6 +225,7 @@ final class LocalSrEngine {
      */
     UpscaleResult upscaleFileSync(File srcFile, float scale, boolean colorFix, ProgressCallback progCb) {
         if (srcFile == null || !srcFile.isFile()) return null;
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         ui.removeCallbacks(idleUnloadTick);
         pendingJobs.incrementAndGet();
         try {

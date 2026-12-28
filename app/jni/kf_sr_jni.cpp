@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -113,7 +114,7 @@ static QnnHtpDevice_PerfInfrastructure_t g_perf{};
 static bool g_havePerf = false;
 static bool g_perfOn = false;
 static uint32_t g_powerId = 0;
-static bool g_loaded = false;
+static std::atomic<bool> g_loaded{false};
 static int g_tileW = 576;
 static int g_tileH = 704;
 
@@ -311,7 +312,7 @@ static void setPerfLocked(bool on) {
 
   QnnHtpPerfInfrastructure_PowerConfig_t poll = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   poll.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_POLLING_TIME;
-  poll.rpcPollingTimeConfig = 9999;
+  poll.rpcPollingTimeConfig = 0;
 
   QnnHtpPerfInfrastructure_PowerConfig_t lat = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   lat.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_CONTROL_LATENCY;
@@ -334,7 +335,7 @@ static void releaseAllLocked() {
   if (g_backend && Q.backendFree) { Q.backendFree(g_backend); g_backend = nullptr; }
   if (g_log && Q.logFree) { Q.logFree(g_log); g_log = nullptr; }
   g_havePerf = false;
-  g_loaded = false;
+  g_loaded.store(false, std::memory_order_release);
   LOGI("QNN Mini-SR engine released");
 }
 
@@ -438,15 +439,15 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_hyarto_animit_remote_LocalSrNative_nativeIsLoaded(JNIEnv*, jclass) {
-  std::lock_guard<std::mutex> lk(g_mu);
-  return g_loaded ? JNI_TRUE : JNI_FALSE;
+  // Lock-free atomic read: NEVER block UI thread while nativeInit/nativeUpscaleRgb holds g_mu!
+  return g_loaded.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
     JNIEnv* env, jclass, jstring jLibDir, jstring jEnc, jstring jDit, jstring jDec) {
   std::lock_guard<std::mutex> lk(g_mu);
-  if (g_loaded) return nullptr;
+  if (g_loaded.load(std::memory_order_acquire)) return nullptr;
 
   std::string libDir = jstr(env, jLibDir);
   std::string encPath = jstr(env, jEnc);
@@ -541,7 +542,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
   g_lat1.resize(g_enc.outElems);
   g_lat2.resize(g_dit.outElems);
   g_tileOut.resize((size_t)g_tileW * g_tileH * 3);
-  g_loaded = true;
+  g_loaded.store(true, std::memory_order_release);
   LOGI("Mini-SR QNN HTP ready in %.0f ms (tile=%dx%d)", msSince(t0), g_tileW, g_tileH);
   return nullptr;
 }
@@ -549,7 +550,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
 JNIEXPORT void JNICALL
 Java_com_hyarto_animit_remote_LocalSrNative_nativeSetPerf(JNIEnv*, jclass, jboolean burst) {
   std::lock_guard<std::mutex> lk(g_mu);
-  if (g_loaded) setPerfLocked(burst == JNI_TRUE);
+  if (g_loaded.load(std::memory_order_acquire)) setPerfLocked(burst == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -563,7 +564,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
     JNIEnv* env, jclass, jbyteArray jSrcRgb, jint sw, jint sh, jfloat scale,
     jboolean doColorFix, jbyteArray jOutRgb, jintArray jStats, jobject jProgCb) {
   std::lock_guard<std::mutex> lk(g_mu);
-  if (!g_loaded) return env->NewStringUTF("QNN engine not initialized");
+  if (!g_loaded.load(std::memory_order_acquire)) return env->NewStringUTF("QNN engine not initialized");
 
   int dw = std::max(64, (int)roundf((float)sw * scale));
   int dh = std::max(64, (int)roundf((float)sh * scale));
