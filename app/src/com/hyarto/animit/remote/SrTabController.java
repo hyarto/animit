@@ -43,7 +43,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
 
     private LinearLayout root;
     private TextView statusTitleTv, statusSubTv, modelInfoTv, unloadBtn, importModelBtn;
-    private TextView scaleChip, colorChip, autoSaveChip, engineChip;
+    private TextView scaleChip, colorChip, autoSaveChip, engineChip, powerChip;
     private TextView compareBtn, saveBtn, previewInfoTv, emptyPreviewTv;
     private ZoomImageView previewImg;
     private LinearLayout queueRow;
@@ -130,7 +130,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
                 Toast.makeText(ctx, "当前有任务在运行，请稍候", Toast.LENGTH_SHORT).show();
                 return;
             }
-            Toast.makeText(ctx, "开始 2 档 NPU 基准测速（约 5 秒）…", Toast.LENGTH_SHORT).show();
+            Toast.makeText(ctx, "开始 3 档 NPU 基准测速（平衡/Turbo/Burst，约 8 秒）…", Toast.LENGTH_SHORT).show();
             engine.runProfileMatrixAsync(rep -> {
                 if (previewInfoTv != null && rep != null && !rep.isEmpty()) {
                     previewInfoTv.setText(rep);
@@ -175,10 +175,18 @@ final class SrTabController implements LocalSrEngine.StateListener {
             preferServer = !preferServer;
             updateOptionChips();
         });
+        powerChip = uiKit.pill("功耗: 自动", UiKit.SURFACE2, UiKit.OK_GREEN, () -> {
+            int next = (engine.getPowerProfile() + 1) % 4;
+            if (app != null && app.prefs != null) app.prefs.setSrPowerProfile(next);
+            engine.setPowerProfile(next);
+            updateOptionChips();
+            Toast.makeText(ctx, engine.getPowerDetailLine(), Toast.LENGTH_SHORT).show();
+        });
         uiKit.addChip(optRow, scaleChip);
         uiKit.addChip(optRow, colorChip);
         uiKit.addChip(optRow, autoSaveChip);
-        optRow.addView(engineChip);
+        uiKit.addChip(optRow, engineChip);
+        optRow.addView(powerChip);
         optScroll.addView(optRow);
         card.addView(optScroll);
 
@@ -322,6 +330,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
         if (importModelBtn != null) {
             importModelBtn.setText(ready ? "📥 替换模型 (.zip/.bin)" : "📥 导入模型 (.zip/.bin)");
         }
+        updateOptionChips();
 
         String sub = engine.getLastTimingSummary();
         if (engine.getLastError() != null && prog == null) {
@@ -463,6 +472,11 @@ final class SrTabController implements LocalSrEngine.StateListener {
         autoSaveChip.setTextColor(autoSaveGallery ? UiKit.OK_GREEN : UiKit.MUTED);
         engineChip.setText(preferServer ? "引擎: 优先.18" : "引擎: 本地 NPU");
         engineChip.setTextColor(preferServer ? UiKit.WARN_AMBER : UiKit.ACCENT);
+        if (powerChip != null) {
+            powerChip.setText(engine.getPowerChipText());
+            int eff = engine.peekEffectiveCorner();
+            powerChip.setTextColor(eff == 0 ? UiKit.OK_GREEN : (eff == 2 ? UiKit.WARN_AMBER : UiKit.ACCENT2));
+        }
     }
 
     private static String extractLabel(Uri uri, int idx) {

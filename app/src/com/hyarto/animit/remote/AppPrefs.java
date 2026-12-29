@@ -101,6 +101,16 @@ final class AppPrefs {
         sp.edit().putBoolean("prefer_local_sr", v).apply();
     }
 
+    int getSrPowerProfile() {
+        return Math.max(LocalSrEngine.POWER_AUTO,
+                Math.min(LocalSrEngine.POWER_BURST, sp.getInt("sr_power_profile", LocalSrEngine.POWER_AUTO)));
+    }
+
+    void setSrPowerProfile(int profile) {
+        int safe = Math.max(LocalSrEngine.POWER_AUTO, Math.min(LocalSrEngine.POWER_BURST, profile));
+        sp.edit().putInt("sr_power_profile", safe).apply();
+    }
+
     FeedFilter getFeedFilter() {
         return new FeedFilter(
                 sp.getInt("filter_sr_mode", FeedFilter.SR_ALL),

@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
@@ -22,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -30,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -42,6 +45,16 @@ import java.util.zip.ZipInputStream;
  */
 final class LocalSrEngine {
     static final String MODEL_RELEASE_URL = "https://github.com/hyarto/animit/releases/tag/sr-models-025b-k20-v1";
+
+    // Local NPU PowerProfile modes
+    static final int POWER_AUTO   = 0; // <=4 imgs in last 60s & low backlog -> Turbo; heavier queue -> Normal (NOM)
+    static final int POWER_NORMAL = 1; // Always Normal (DCVS_VOLTAGE_VCORNER_NOM + DSP sleep)
+    static final int POWER_TURBO  = 2; // Always Turbo (DCVS_VOLTAGE_VCORNER_TURBO)
+    static final int POWER_BURST  = 3; // Always Burst (MAX_VOLTAGE_CORNER, short peak speed)
+
+    private static final long AUTO_WINDOW_MS = 60_000L;
+    private static final int AUTO_NORMAL_RECENT_THRESHOLD = 4;  // 5th+ image within 60s -> Normal
+    private static final int AUTO_NORMAL_BACKLOG_THRESHOLD = 4; // >=4 more queued ahead -> Normal
 
     private static final String EXT_MODEL_DIR = "sr_models_ext";
     private static final String SLOT_ENC = "enc.bin";
@@ -141,7 +154,12 @@ final class LocalSrEngine {
     private final AtomicInteger pendingJobs = new AtomicInteger(0);
     private final CopyOnWriteArrayList<StateListener> listeners = new CopyOnWriteArrayList<>();
     private final ArrayList<ExpJob> expJobs = new ArrayList<>();
+    private final ArrayDeque<Long> recentSrWindowMs = new ArrayDeque<>();
+    private final Object powerLock = new Object();
 
+    private volatile IntSupplier externalBacklogSupplier;
+    private volatile int powerProfile = POWER_AUTO;
+    private volatile int lastEffectiveCorner = 1; // 0=Normal, 1=Turbo, 2=Burst
     private volatile boolean importing = false;
     private volatile boolean loading = false;
     private volatile String activeProgress = null;
@@ -208,6 +226,118 @@ final class LocalSrEngine {
 
     String getLastTimingSummary() {
         return lastTimingSummary;
+    }
+
+    void setExternalBacklogSupplier(IntSupplier supplier) {
+        this.externalBacklogSupplier = supplier;
+    }
+
+    int getPowerProfile() {
+        return powerProfile;
+    }
+
+    void setPowerProfile(int mode) {
+        int safe = Math.max(POWER_AUTO, Math.min(POWER_BURST, mode));
+        this.powerProfile = safe;
+        this.lastEffectiveCorner = peekEffectiveCorner();
+        notifyChanged();
+    }
+
+    int getRecent1mCount() {
+        synchronized (powerLock) {
+            pruneRecentWindowLocked(SystemClock.elapsedRealtime());
+            return recentSrWindowMs.size();
+        }
+    }
+
+    int peekEffectiveCorner() {
+        int mode = this.powerProfile;
+        if (mode == POWER_NORMAL) return 0;
+        if (mode == POWER_TURBO) return 1;
+        if (mode == POWER_BURST) return 2;
+        synchronized (powerLock) {
+            pruneRecentWindowLocked(SystemClock.elapsedRealtime());
+            int recent = recentSrWindowMs.size();
+            int backlog = currentQueueBacklog();
+            return (recent >= AUTO_NORMAL_RECENT_THRESHOLD || backlog >= AUTO_NORMAL_BACKLOG_THRESHOLD) ? 0 : 1;
+        }
+    }
+
+    private int resolveEffectiveCornerForRun() {
+        int mode = this.powerProfile;
+        long now = SystemClock.elapsedRealtime();
+        int recent;
+        int backlog = currentQueueBacklog();
+        int corner;
+        synchronized (powerLock) {
+            pruneRecentWindowLocked(now);
+            recent = recentSrWindowMs.size();
+            if (mode == POWER_NORMAL) corner = 0;
+            else if (mode == POWER_TURBO) corner = 1;
+            else if (mode == POWER_BURST) corner = 2;
+            else corner = (recent >= AUTO_NORMAL_RECENT_THRESHOLD || backlog >= AUTO_NORMAL_BACKLOG_THRESHOLD) ? 0 : 1;
+            recentSrWindowMs.addLast(now);
+        }
+        lastEffectiveCorner = corner;
+        Log.i("LocalSrProf", String.format(Locale.US,
+                "POWER_DECISION profile=%s -> corner=%s (recent1m=%d backlog=%d)",
+                powerProfileName(mode), cornerShortName(corner), recent, backlog));
+        return corner;
+    }
+
+    private void pruneRecentWindowLocked(long nowMs) {
+        long cutoff = nowMs - AUTO_WINDOW_MS;
+        while (!recentSrWindowMs.isEmpty() && recentSrWindowMs.peekFirst() < cutoff) {
+            recentSrWindowMs.removeFirst();
+        }
+    }
+
+    private int currentQueueBacklog() {
+        int expBacklog = Math.max(0, pendingJobs.get() - 1);
+        IntSupplier sup = externalBacklogSupplier;
+        int autoBacklog = sup != null ? Math.max(0, sup.getAsInt()) : 0;
+        return expBacklog + autoBacklog;
+    }
+
+    static String powerProfileName(int mode) {
+        switch (mode) {
+            case POWER_NORMAL: return "平衡";
+            case POWER_TURBO:  return "Turbo";
+            case POWER_BURST:  return "Burst";
+            default:           return "自动";
+        }
+    }
+
+    static String cornerShortName(int corner) {
+        if (corner == 0) return "平衡";
+        if (corner == 2) return "Burst";
+        return "Turbo";
+    }
+
+    String getPowerChipText() {
+        int mode = this.powerProfile;
+        if (mode == POWER_AUTO) {
+            return "功耗: 自动(" + cornerShortName(peekEffectiveCorner()) + ")";
+        }
+        return "功耗: " + powerProfileName(mode);
+    }
+
+    String getPowerDetailLine() {
+        int mode = this.powerProfile;
+        int recent = getRecent1mCount();
+        int backlog = currentQueueBacklog();
+        if (mode == POWER_AUTO) {
+            int eff = peekEffectiveCorner();
+            if (eff == 0) {
+                return "当前策略: 自动 → 平衡 NOM（近1分 " + recent + " 张 / 队列 " + backlog + "，低温省电）";
+            }
+            return "当前策略: 自动 → Turbo（近1分 " + recent + " 张，≥5张自动降平衡）";
+        } else if (mode == POWER_NORMAL) {
+            return "当前策略: 固定平衡 NOM（温控优先，允许 DSP 间隙休眠）";
+        } else if (mode == POWER_TURBO) {
+            return "当前策略: 固定 Turbo（~2.6s，快且温和）";
+        }
+        return "当前策略: 固定 Burst 满血（~2.3s 极速，高负载发热/耗电较高）";
     }
 
     String getModelStatusLine() {
@@ -437,7 +567,7 @@ final class LocalSrEngine {
         return job;
     }
 
-    /** Runs a quick 2-mode NPU benchmark (Turbo vs Burst, 544x960->1088x1920) + PNG decode sanity check. */
+    /** Runs a quick 3-corner NPU benchmark (Normal / Turbo / Burst, 544x960->1088x1920) + PNG decode sanity check. */
     void runProfileMatrixAsync(ProgressCallback doneCb) {
         if (!modelsReady) {
             if (doneCb != null) ui.post(() -> doneCb.onProgress("请先导入本地模型包"));
@@ -456,20 +586,15 @@ final class LocalSrEngine {
             }
             synth.setPixels(px, 0, 544, 0, 0, 544, 960);
             try {
-                int[][] cases = new int[][]{
-                        // {threadPrio, cornerMode(1=turbo,2=burst), rpcPollUs}
-                        {android.os.Process.THREAD_PRIORITY_DEFAULT, 1, 0},
-                        {android.os.Process.THREAD_PRIORITY_DEFAULT, 2, 0},
-                };
-                String[] names = new String[]{"Turbo(旧档)", "Burst(v2.4满血)"};
-                for (int i = 0; i < cases.length; i++) {
-                    android.os.Process.setThreadPriority(cases[i][0]);
-                    LocalSrNative.nativeSetProfConfig(cases[i][1], cases[i][2]);
+                int[] corners = new int[]{0, 1, 2};
+                String[] names = new String[]{"平衡(NOM)", "Turbo", "Burst(满血)"};
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+                for (int i = 0; i < corners.length; i++) {
                     final String nm = names[i];
-                    activeProgress = "NPU 测速 " + (i + 1) + "/" + cases.length + " (" + nm + ")…";
+                    activeProgress = "NPU 测速 " + (i + 1) + "/" + corners.length + " (" + nm + ")…";
                     notifyChanged();
                     Log.i("LocalSrProf", "=== BENCH CASE " + nm + " ===");
-                    UpscaleResult r = runLocalOnBitmap(synth, 2.0f, true, null);
+                    UpscaleResult r = runLocalOnBitmapWithCorner(synth, 2.0f, true, null, corners[i]);
                     if (r != null) {
                         Bitmap chk = BitmapFactory.decodeByteArray(r.pngBytes, 0, r.pngBytes.length);
                         boolean pngOk = (chk != null && chk.getWidth() == r.outW && chk.getHeight() == r.outH);
@@ -480,9 +605,8 @@ final class LocalSrEngine {
                         report.append(line);
                     }
                 }
-                // Restore optimal production config (default prio + BURST + interrupt-driven FastRPC)
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
-                LocalSrNative.nativeSetProfConfig(2, 0);
+                // Restore user's active power profile corner
+                LocalSrNative.nativeSetProfConfig(peekEffectiveCorner(), 0);
             } finally {
                 synth.recycle();
                 int rem = pendingJobs.decrementAndGet();
@@ -586,6 +710,12 @@ final class LocalSrEngine {
     }
 
     private UpscaleResult runLocalOnBitmap(Bitmap srcBmp, float scale, boolean colorFix, ProgressCallback progCb) {
+        int corner = resolveEffectiveCornerForRun();
+        return runLocalOnBitmapWithCorner(srcBmp, scale, colorFix, progCb, corner);
+    }
+
+    private UpscaleResult runLocalOnBitmapWithCorner(
+            Bitmap srcBmp, float scale, boolean colorFix, ProgressCallback progCb, int cornerMode) {
         if (!LocalSrNative.isLibraryAvailable()) {
             lastError = "当前设备不支持 libkfsr.so (" + LocalSrNative.getLibraryError() + ")";
             return null;
@@ -598,6 +728,10 @@ final class LocalSrEngine {
                 lastError = "请先导入本地 SR 模型包 (.zip / .bin)";
                 return null;
             }
+
+            // Apply chosen thermal/power corner before init/run (no-op if unchanged)
+            LocalSrNative.nativeSetProfConfig(cornerMode, 0);
+            String cornerTag = cornerShortName(cornerMode);
 
             if (!LocalSrNative.nativeIsLoaded()) {
                 loading = true;
@@ -635,15 +769,15 @@ final class LocalSrEngine {
             int rgbInMs = (int) ((System.nanoTime() - tRgbIn0) / 1_000_000L);
             outRgb = new byte[dw * dh * 3];
 
-            if (progCb != null) progCb.onProgress("NPU 推理中…");
-            activeProgress = "本地 NPU 2×超分中…";
+            if (progCb != null) progCb.onProgress("NPU(" + cornerTag + ") 推理中…");
+            activeProgress = "本地 NPU[" + cornerTag + "] 2×超分中…";
             notifyChanged();
 
             long tJni0 = System.nanoTime();
             String err = LocalSrNative.nativeUpscaleRgb(
                     srcRgb, sw, sh, scale, colorFix, outRgb, stats,
                     (done, total) -> {
-                        String p = "tile " + done + "/" + total;
+                        String p = cornerTag + " tile " + done + "/" + total;
                         activeProgress = "本地 NPU 超分 (" + p + ")";
                         if (progCb != null) progCb.onProgress(p);
                         notifyChanged();
@@ -655,7 +789,7 @@ final class LocalSrEngine {
                 return null;
             }
 
-            // Fast native RGB24 zlib(level=1) PNG encoding (~100ms vs Skia 1,488ms!)
+            // Fast native RGB24 zlib(level=1) PNG encoding (~80ms vs Skia 1,488ms!)
             if (progCb != null) progCb.onProgress("极速编码 PNG…");
             long tPng0 = System.nanoTime();
             byte[] pngBytes = LocalSrNative.nativeEncodeRgbToPng(outRgb, dw, dh);
@@ -674,24 +808,22 @@ final class LocalSrEngine {
             int wallTotalMs = (int) ((System.nanoTime() - tAll0) / 1_000_000L);
 
             Log.i("LocalSrProf", String.format(Locale.US,
-                    "JAVA_PROF %dx%d->%dx%d tiles=%d | wall=%dms | rgbIn=%d jni=%d [NPU=%d(e=%d d=%d p=%d) bic=%d io=%d blend=%d cf=%d perfRc=0x%x] fastPng=%d (%dKB)",
-                    sw, sh, stats[0], stats[1], stats[2], wallTotalMs,
+                    "JAVA_PROF [%s] %dx%d->%dx%d tiles=%d | wall=%dms | rgbIn=%d jni=%d [NPU=%d(e=%d d=%d p=%d) bic=%d io=%d blend=%d cf=%d perfRc=0x%x] fastPng=%d (%dKB)",
+                    cornerTag, sw, sh, stats[0], stats[1], stats[2], wallTotalMs,
                     rgbInMs, jniWallMs, (stats[3] + stats[4] + stats[5]),
                     stats[3], stats[4], stats[5], stats[7], stats[8], stats[9], stats[10], stats[11],
                     pngEncMs, pngBytes.length / 1024));
 
             String profTag = String.format(Locale.US,
-                    "本地NPU(jni=%.2fs, NPU=%.2fs, fastPng=%.2fs)",
-                    jniWallMs / 1000.0, (stats[3] + stats[4] + stats[5]) / 1000.0, pngEncMs / 1000.0);
+                    "本地NPU[%s](NPU=%.2fs, PNG=%.2fs)",
+                    cornerTag, (stats[3] + stats[4] + stats[5]) / 1000.0, pngEncMs / 1000.0);
             UpscaleResult r = new UpscaleResult(
                     pngBytes, sw, sh, stats[0], stats[1], stats[2],
                     stats[3], stats[4], stats[5], wallTotalMs, profTag);
             lastTimingSummary = String.format(Locale.US,
-                    "%d×%d→%d×%d · 总%.2fs | NPU %.2fs (E%.2f+D%.2f+P%.2f) | CPU %.2fs | PNG %.2fs",
-                    sw, sh, stats[0], stats[1], wallTotalMs / 1000.0,
+                    "[%s] %d×%d→%d×%d · 总%.2fs | NPU %.2fs | PNG %.2fs",
+                    cornerTag, sw, sh, stats[0], stats[1], wallTotalMs / 1000.0,
                     (stats[3] + stats[4] + stats[5]) / 1000.0,
-                    stats[3] / 1000.0, stats[4] / 1000.0, stats[5] / 1000.0,
-                    (stats[7] + stats[8] + stats[9] + stats[10] + rgbInMs) / 1000.0,
                     pngEncMs / 1000.0);
             lastError = null;
             return r;

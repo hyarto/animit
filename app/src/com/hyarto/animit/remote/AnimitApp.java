@@ -53,6 +53,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
         sync = new SyncManager(this, store, prefs.getServerUrl(), this);
         hqFetcher = new HqFetcher(store);
         localSr = new LocalSrEngine(this, ui);
+        localSr.setPowerProfile(prefs.getSrPowerProfile());
         localSr.addListener(() -> {
             BackgroundWorkService.syncState(AnimitApp.this);
             notifyUiState();
@@ -68,6 +69,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
                 prefs.isLocalSrFallback(), prefs.isPreferLocalSr(),
                 prefs.getSrServerUrl()
         );
+        localSr.setExternalBacklogSupplier(() -> autoSave != null ? autoSave.getSrQueueBacklog() : 0);
         sync.registerWifiCallback();
     }
 

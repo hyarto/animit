@@ -48,9 +48,10 @@ final class SettingsDrawerController {
     private FrameLayout settingsLayer;
     private LinearLayout settingsSheet;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, localModelTv, bgKeepAliveBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, localModelTv, powerStatusTv, bgKeepAliveBtn;
     private TextView autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
     private TextView[] hapticBtns;
+    private TextView[] powerBtns;
     private boolean remotePrefEnabled = false;
     private boolean clearingCache = false;
 
@@ -307,6 +308,34 @@ final class SettingsDrawerController {
         body.addView(extModelRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Local NPU PowerProfile selector (Auto / Normal / Turbo / Burst)
+        TextView pwh = uiKit.tv("本地 NPU 功耗档位（Auto: 近1分≤4张用 Turbo，图多自动降平衡）", 11.5f, UiKit.MUTED);
+        pwh.setPadding(0, uiKit.dp(10), 0, uiKit.dp(5));
+        body.addView(pwh);
+
+        LinearLayout pwRow = new LinearLayout(ctx);
+        pwRow.setGravity(Gravity.CENTER_VERTICAL);
+        String[] pwLabels = new String[]{"自动", "平衡", "Turbo", "Burst"};
+        powerBtns = new TextView[4];
+        for (int i = 0; i < 4; i++) {
+            final int mode = i;
+            TextView pb = uiKit.pill(pwLabels[i], UiKit.SURFACE2, UiKit.TEXT, () -> {
+                prefs.setSrPowerProfile(mode);
+                if (app != null && app.localSr != null) app.localSr.setPowerProfile(mode);
+                if (haptics != null) haptics.markSwitch(null, true);
+                updatePowerProfileUi();
+            });
+            powerBtns[i] = pb;
+            if (i < 3) uiKit.addChip(pwRow, pb);
+            else pwRow.addView(pb);
+        }
+        body.addView(pwRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        powerStatusTv = uiKit.tv("", 11f, UiKit.MUTED);
+        powerStatusTv.setPadding(uiKit.dp(2), uiKit.dp(4), uiKit.dp(2), uiKit.dp(2));
+        body.addView(powerStatusTv);
+
         autoSaveInfoTv = uiKit.tv("", 11.5f, UiKit.MUTED);
         autoSaveInfoTv.setPadding(uiKit.dp(2), uiKit.dp(5), uiKit.dp(2), uiKit.dp(2));
         body.addView(autoSaveInfoTv);
@@ -489,6 +518,7 @@ final class SettingsDrawerController {
             localModelTv.setText("外置模型: " + app.localSr.getModelStatusLine());
             localModelTv.setTextColor(app.localSr.hasAllModels() ? UiKit.OK_GREEN : UiKit.WARN_ORANGE);
         }
+        updatePowerProfileUi();
         if (autoSaveInfoTv != null) {
             if (q > 0 && fc > 0) autoSaveInfoTv.setText("队列 " + q + " · 失败 " + fc);
             else if (q > 0) autoSaveInfoTv.setText("队列待存 " + q + " 张");
@@ -523,6 +553,27 @@ final class SettingsDrawerController {
                 autoSaveFailedListTv.setText(sb.toString());
                 autoSaveFailedListTv.setVisibility(View.VISIBLE);
             }
+        }
+    }
+
+    private void updatePowerProfileUi() {
+        if (powerBtns == null || app == null || app.localSr == null) return;
+        int cur = app.localSr.getPowerProfile();
+        for (int i = 0; i < powerBtns.length; i++) {
+            boolean on = (i == cur);
+            int bgColor = (i == LocalSrEngine.POWER_NORMAL) ? 0xFF059669
+                    : (i == LocalSrEngine.POWER_BURST) ? 0xFFb45309 : UiKit.ACCENT;
+            powerBtns[i].setBackground(uiKit.ripple(
+                    on ? (i == LocalSrEngine.POWER_AUTO
+                            ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2)
+                            : uiKit.rounded(bgColor, 20))
+                       : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+            powerBtns[i].setTextColor(on ? Color.WHITE : UiKit.TEXT);
+        }
+        if (powerStatusTv != null) {
+            powerStatusTv.setText(app.localSr.getPowerDetailLine());
+            int eff = app.localSr.peekEffectiveCorner();
+            powerStatusTv.setTextColor(eff == 0 ? UiKit.OK_GREEN : (eff == 2 ? UiKit.WARN_AMBER : UiKit.MUTED));
         }
     }
 

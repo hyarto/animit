@@ -120,7 +120,7 @@ static bool g_havePerf = false;
 static bool g_perfOn = false;
 static uint32_t g_powerId = 0;
 static unsigned long g_lastPerfRc = 0xFFFFFFFFul;
-static int g_profCornerMode = 2; // 0=balanced(NOM), 1=turbo(TURBO), 2=burst(MAX) — Fold6 verified 2.05s NPU!
+static int g_profCornerMode = 1; // 0=normal(NOM), 1=turbo(TURBO), 2=burst(MAX) — managed by Java PowerProfile
 static int g_profRpcPollUs = 0;  // 0=interrupt-driven (zero CPU spin, same NPU speed)
 static std::atomic<bool> g_loaded{false};
 static int g_tileW = 576;
@@ -321,15 +321,40 @@ static void setPerfLocked(bool on) {
   dcvs.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DCVS_V3;
   auto& d = dcvs.dcvsV3Config;
   d.contextId = g_powerId;
-  d.setDcvsEnable = 1; d.dcvsEnable = 0;
-  d.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
-  d.setSleepLatency = 1; d.sleepLatency = 40;
-  d.setSleepDisable = 1; d.sleepDisable = 1;
-  d.setBusParams = 1; d.setCoreParams = 1;
-  auto corner = (g_profCornerMode == 2) ? DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER :
-                (g_profCornerMode == 0) ? DCVS_VOLTAGE_VCORNER_NOM : DCVS_VOLTAGE_VCORNER_TURBO;
-  d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = corner;
-  d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = corner;
+  d.setDcvsEnable = 1;
+  d.setSleepLatency = 1;
+  d.setSleepDisable = 1;
+  d.setBusParams = 1;
+  d.setCoreParams = 1;
+  if (g_profCornerMode == 0) {
+    // Normal (balanced): NOM cap + SVS floor + hardware DCVS & DSP sleep enabled for low temp/battery
+    d.dcvsEnable = 1;
+    d.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_ADJUST_UP_DOWN;
+    d.sleepLatency = 1000;
+    d.sleepDisable = 0;
+    d.busVoltageCornerMin = DCVS_VOLTAGE_VCORNER_SVS;
+    d.busVoltageCornerTarget = DCVS_VOLTAGE_VCORNER_NOM;
+    d.busVoltageCornerMax = DCVS_VOLTAGE_VCORNER_NOM;
+    d.coreVoltageCornerMin = DCVS_VOLTAGE_VCORNER_SVS;
+    d.coreVoltageCornerTarget = DCVS_VOLTAGE_VCORNER_NOM;
+    d.coreVoltageCornerMax = DCVS_VOLTAGE_VCORNER_NOM;
+  } else if (g_profCornerMode == 2) {
+    // Burst (max): pinned MAX_VOLTAGE_CORNER for short-lived peak speed (~2.34s on 8 Gen 3)
+    d.dcvsEnable = 0;
+    d.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
+    d.sleepLatency = 40;
+    d.sleepDisable = 1;
+    d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+    d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+  } else {
+    // Turbo (fast & steady): TURBO corner (~2.58s on 8 Gen 3), allows DSP sleep between gaps
+    d.dcvsEnable = 0;
+    d.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
+    d.sleepLatency = 100;
+    d.sleepDisable = 0;
+    d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = DCVS_VOLTAGE_VCORNER_TURBO;
+    d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = DCVS_VOLTAGE_VCORNER_TURBO;
+  }
 
   QnnHtpPerfInfrastructure_PowerConfig_t poll = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   poll.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_POLLING_TIME;
@@ -576,6 +601,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
 JNIEXPORT void JNICALL
 Java_com_hyarto_animit_remote_LocalSrNative_nativeSetProfConfig(JNIEnv*, jclass, jint cornerMode, jint rpcPollUs) {
   std::lock_guard<std::mutex> lk(g_mu);
+  if (g_profCornerMode == cornerMode && g_profRpcPollUs == rpcPollUs) return;
   g_profCornerMode = cornerMode;
   g_profRpcPollUs = rpcPollUs;
   if (g_perfOn) {

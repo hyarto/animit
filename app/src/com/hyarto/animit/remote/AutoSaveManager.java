@@ -70,7 +70,7 @@ final class AutoSaveManager {
     }, "AutoSaveFetch"));
     // Stage 2: dedicated serial SR consumer (keeps NPU models hot with zero reload!)
     private final ExecutorService srExec = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
         r.run();
     }, "AutoSaveSr"));
     private final ExecutorService manualSaveExec = Executors.newSingleThreadExecutor();
@@ -121,6 +121,7 @@ final class AutoSaveManager {
     boolean isPreferLocalSr() { return preferLocalSr; }
     String getSrServerUrl() { return srServerUrl; }
     boolean isBatchExporting() { return batchExporting.get(); }
+    int getSrQueueBacklog() { return srReadyQueue.size(); }
 
     boolean isWorking() {
         return !inFlightIds.isEmpty()
