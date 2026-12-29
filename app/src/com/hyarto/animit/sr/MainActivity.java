@@ -49,7 +49,7 @@ public final class MainActivity extends Activity implements LocalSrEngine.StateL
     private final ExecutorService decodePool = Executors.newSingleThreadExecutor();
 
     private LinearLayout root;
-    private TextView statusTitleTv, statusSubTv, modelInfoTv, powerDetailTv;
+    private TextView statusTitleTv, statusSubTv, deviceInfoTv, modelInfoTv, powerDetailTv;
     private TextView unloadBtn, importModelBtn, restoreBundledBtn;
     private TextView powerChip, scaleChip, colorChip, autoSaveChip;
     private TextView compareBtn, saveBtn, previewInfoTv, emptyPreviewTv;
@@ -135,7 +135,7 @@ public final class MainActivity extends Activity implements LocalSrEngine.StateL
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(brand);
 
-        TextView badge = uiKit.tv(engine.isBundledVariant() ? "内置模型" : "轻量外置", 10.5f,
+        TextView badge = uiKit.tv(engine.isBundledVariant() ? "内置模型" : "四代通吃轻量版", 10.5f,
                 engine.isBundledVariant() ? UiKit.OK_GREEN : UiKit.WARN_AMBER);
         badge.setBackground(uiKit.rounded(UiKit.SURFACE2, 10));
         badge.setPadding(uiKit.dp(8), uiKit.dp(3), uiKit.dp(8), uiKit.dp(3));
@@ -169,12 +169,16 @@ public final class MainActivity extends Activity implements LocalSrEngine.StateL
         statusTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(statusTitleTv);
 
-        statusSubTv = uiKit.tv("纯离线 8 Gen 3 HTP v75 · 队列常驻不卸载", 11.5f, UiKit.MUTED);
+        statusSubTv = uiKit.tv("纯离线 Hexagon HTP (8 Gen 2 / 3 / Elite / Gen 5) · 零网络权限", 11.5f, UiKit.MUTED);
         statusSubTv.setPadding(0, uiKit.dp(2), 0, 0);
         card.addView(statusSubTv);
 
+        deviceInfoTv = uiKit.tv("", 11f, UiKit.ACCENT2);
+        deviceInfoTv.setPadding(0, uiKit.dp(5), 0, 0);
+        card.addView(deviceInfoTv);
+
         modelInfoTv = uiKit.tv("", 11f, UiKit.OK_GREEN);
-        modelInfoTv.setPadding(0, uiKit.dp(5), 0, 0);
+        modelInfoTv.setPadding(0, uiKit.dp(2), 0, 0);
         card.addView(modelInfoTv);
 
         powerDetailTv = uiKit.tv("", 11f, UiKit.MUTED);
@@ -487,12 +491,17 @@ public final class MainActivity extends Activity implements LocalSrEngine.StateL
             statusSubTv.setText("上次: " + sub);
             statusSubTv.setTextColor(UiKit.MUTED);
         } else {
-            statusSubTv.setText("纯离线 Snapdragon 8 Gen 3 HTP v75 · 零网络权限");
+            statusSubTv.setText("纯离线 Hexagon HTP (v73/v75/v79/v81) · 零网络权限");
             statusSubTv.setTextColor(UiKit.MUTED);
         }
 
+        if (deviceInfoTv != null) {
+            deviceInfoTv.setText(engine.getDeviceChipDisplay());
+            deviceInfoTv.setTextColor(engine.getDeviceArch().isEmpty() ? UiKit.WARN_ORANGE : UiKit.ACCENT2);
+        }
+
         modelInfoTv.setText(engine.getModelStatusLine());
-        modelInfoTv.setTextColor(ready ? UiKit.OK_GREEN : UiKit.WARN_ORANGE);
+        modelInfoTv.setTextColor(engine.isModelArchMismatch() ? UiKit.ERR_RED : (ready ? UiKit.OK_GREEN : UiKit.WARN_ORANGE));
 
         powerDetailTv.setText(engine.getPowerDetailLine());
         int eff = engine.peekEffectiveCorner();

@@ -28,6 +28,7 @@ final class LocalSrNative {
     }
 
     static native boolean nativeIsLoaded();
+    static native String nativeProbeDevice(String libDir);
     static native String nativeInit(String libDir, String encBin, String ditBin, String decBin);
     static native void nativeSetPerf(boolean burst);
     static native void nativeSetProfConfig(int cornerMode, int rpcPollUs);

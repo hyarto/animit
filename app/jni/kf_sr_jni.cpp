@@ -494,6 +494,67 @@ Java_com_hyarto_animit_sr_LocalSrNative_nativeIsLoaded(JNIEnv*, jclass) {
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_hyarto_animit_sr_LocalSrNative_nativeProbeDevice(JNIEnv* env, jclass, jstring jLibDir) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  std::string libDir = jstr(env, jLibDir);
+  std::string adsp = libDir + ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp";
+  setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
+  setenv("LD_LIBRARY_PATH", libDir.c_str(), 1);
+
+  if (!g_hb) {
+    std::string pb = libDir + "/libQnnHtp.so";
+    g_hb = dlopen(pb.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!g_hb) return env->NewStringUTF("err:dlopen_htp");
+  }
+  auto gp = (Qnn_ErrorHandle_t(*)(const QnnInterface_t***, uint32_t*))dlsym(g_hb, "QnnInterface_getProviders");
+  if (!gp) return env->NewStringUTF("err:no_providers");
+  const QnnInterface_t** prov = nullptr; uint32_t np = 0;
+  if (gp(&prov, &np) != QNN_SUCCESS) return env->NewStringUTF("err:providers_failed");
+
+  QNN_INTERFACE_VER_TYPE q{};
+  bool ok = false;
+  for (uint32_t i = 0; i < np; i++) {
+    if (prov[i]->apiVersion.coreApiVersion.major == QNN_API_VERSION_MAJOR &&
+        prov[i]->apiVersion.coreApiVersion.minor >= QNN_API_VERSION_MINOR) {
+      q = prov[i]->QNN_INTERFACE_VER_NAME;
+      ok = true;
+      break;
+    }
+  }
+  if (!ok || !q.deviceGetPlatformInfo) return env->NewStringUTF("err:no_platform_info");
+
+  const QnnDevice_PlatformInfo_t* pi = nullptr;
+  if (q.deviceGetPlatformInfo(nullptr, &pi) != QNN_SUCCESS || !pi) {
+    return env->NewStringUTF("err:not_htp_device");
+  }
+
+  int archNum = 0;
+  int vtcmMb = 0;
+  uint32_t socModel = 0;
+  if (pi->version == QNN_DEVICE_PLATFORM_INFO_VERSION_1 && pi->v1.numHwDevices > 0 && pi->v1.hwDevices) {
+    for (uint32_t i = 0; i < pi->v1.numHwDevices; i++) {
+      const auto& hw = pi->v1.hwDevices[i];
+      if (hw.version == QNN_DEVICE_HARDWARE_DEVICE_INFO_VERSION_1 && hw.v1.deviceInfoExtension) {
+        const auto* ext = hw.v1.deviceInfoExtension;
+        if (ext->devType == QNN_HTP_DEVICE_TYPE_ON_CHIP) {
+          archNum = (int)ext->onChipDevice.arch;
+          vtcmMb = (int)ext->onChipDevice.vtcmSize;
+          socModel = ext->onChipDevice.socModel;
+          break;
+        }
+      }
+    }
+  }
+  if (q.deviceFreePlatformInfo) q.deviceFreePlatformInfo(nullptr, pi);
+  if (archNum <= 0) return env->NewStringUTF("err:unknown_arch");
+
+  char buf[96];
+  snprintf(buf, sizeof(buf), "v%d|%d|%u", archNum, vtcmMb, socModel);
+  LOGP("PROBE device=%s", buf);
+  return env->NewStringUTF(buf);
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_hyarto_animit_sr_LocalSrNative_nativeInit(
     JNIEnv* env, jclass, jstring jLibDir, jstring jEnc, jstring jDit, jstring jDec) {
   std::lock_guard<std::mutex> lk(g_mu);
@@ -564,7 +625,7 @@ Java_com_hyarto_animit_sr_LocalSrNative_nativeInit(
   }
   if (Q.deviceCreate(g_log, nullptr, &g_device) != QNN_SUCCESS) {
     releaseAllLocked();
-    return env->NewStringUTF("QNN deviceCreate failed (not Snapdragon HTP v75?)");
+    return env->NewStringUTF("QNN deviceCreate failed (unsupported Hexagon HTP?)");
   }
   if (Q.deviceGetInfrastructure) {
     QnnDevice_Infrastructure_t infra = nullptr;

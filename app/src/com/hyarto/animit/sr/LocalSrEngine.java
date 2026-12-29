@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -170,9 +171,17 @@ final class LocalSrEngine {
     private volatile String encLabel = "";
     private volatile String ditLabel = "";
     private volatile String decLabel = "";
+    private volatile String modelArch = "";
     private volatile String savedBundledSig = "";
     private volatile boolean customOverride = false;
     private volatile boolean modelsReady = false;
+
+    // Hardware probe telemetry (auto-detected on startup via QnnDevice_getPlatformInfo)
+    private volatile boolean deviceProbed = false;
+    private volatile String deviceArch = "";      // "v73", "v75", "v79", "v81", ...
+    private volatile int deviceVtcmMb = 0;
+    private volatile int deviceSocId = 0;
+    private volatile String deviceProbeErr = null;
 
     private final Runnable idleUnloadTick = () -> serialExec.execute(() -> {
         if (pendingJobs.get() > 0) return;
@@ -239,6 +248,92 @@ final class LocalSrEngine {
 
     String getLastTimingSummary() {
         return lastTimingSummary;
+    }
+
+    // --------------------------------------------------------- Hardware Probe (v73/v75/v79/v81)
+    void probeDeviceAsync() {
+        serialExec.execute(() -> {
+            if (!LocalSrNative.isLibraryAvailable()) {
+                deviceProbeErr = "libkfsr 不可用";
+                deviceProbed = true;
+                notifyChanged();
+                return;
+            }
+            try {
+                String libDir = appCtx.getApplicationInfo().nativeLibraryDir;
+                String res = LocalSrNative.nativeProbeDevice(libDir);
+                if (res != null && res.startsWith("v")) {
+                    String[] parts = res.split("\\|");
+                    deviceArch = parts.length > 0 ? parts[0].trim().toLowerCase(Locale.ROOT) : "";
+                    deviceVtcmMb = parts.length > 1 ? parseIntSafe(parts[1]) : 0;
+                    deviceSocId = parts.length > 2 ? parseIntSafe(parts[2]) : 0;
+                    deviceProbeErr = null;
+                } else {
+                    deviceProbeErr = res != null ? res : "err:unknown";
+                }
+            } catch (Throwable t) {
+                deviceProbeErr = "err:" + t.getClass().getSimpleName();
+            } finally {
+                deviceProbed = true;
+                notifyChanged();
+            }
+        });
+    }
+
+    String getDeviceArch() {
+        return deviceArch;
+    }
+
+    String getModelArch() {
+        return modelArch;
+    }
+
+    boolean isModelArchMismatch() {
+        return modelsReady && !deviceArch.isEmpty() && !modelArch.isEmpty() && !deviceArch.equalsIgnoreCase(modelArch);
+    }
+
+    String getDeviceChipDisplay() {
+        String socProp = (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty())
+                ? Build.SOC_MODEL : "";
+        String friendly = friendlyChipName(deviceArch, deviceSocId, socProp);
+        if (!deviceProbed) return "正在探测本机芯片与 Hexagon HTP 版本…";
+        if (deviceArch.isEmpty()) {
+            return "芯片: " + (!socProp.isEmpty() ? socProp : Build.HARDWARE)
+                    + " · 未检测到高通 Hexagon HTP NPU（不支持 QNN 加速）";
+        }
+        String vtcmStr = deviceVtcmMb > 0 ? (" · " + deviceVtcmMb + "MB VTCM") : "";
+        String vtcmWarn = (deviceVtcmMb > 0 && deviceVtcmMb < 8) ? " (VTCM<8MB可能受限)" : "";
+        String packHint = modelsReady ? "" : (" → 请导入 " + deviceArch + " 模型包");
+        return "本机: " + friendly + " · HTP " + deviceArch.toUpperCase(Locale.ROOT) + vtcmStr + vtcmWarn + packHint;
+    }
+
+    private static String friendlyChipName(String arch, int socId, String socModel) {
+        if (socId == 43 || "SM8550".equalsIgnoreCase(socModel)) return "骁龙 8 Gen 2 (SM8550)";
+        if (socId == 68 || "SM8635".equalsIgnoreCase(socModel)) return "骁龙 8s Gen 3 (SM8635)";
+        if (socId == 57 || "SM8650".equalsIgnoreCase(socModel)) return "骁龙 8 Gen 3 (SM8650)";
+        if (socId == 69 || "SM8750".equalsIgnoreCase(socModel)) return "骁龙 8 Elite (SM8750)";
+        if (socId == 87 || "SM8850".equalsIgnoreCase(socModel)) return "骁龙 8 Elite Gen 5 (SM8850)";
+        if (!socModel.isEmpty()) return socModel;
+        if ("v73".equals(arch)) return "骁龙 8 Gen 2 系";
+        if ("v75".equals(arch)) return "骁龙 8 Gen 3 系";
+        if ("v79".equals(arch)) return "骁龙 8 Elite 系";
+        if ("v81".equals(arch)) return "骁龙 8 Elite Gen 5 系";
+        return "Snapdragon";
+    }
+
+    private static int parseIntSafe(String s) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return 0; }
+    }
+
+    private static String inferArchFromName(String name) {
+        if (name == null) return "";
+        String low = name.toLowerCase(Locale.ROOT);
+        for (String a : new String[]{"v85", "v81", "v79", "v75", "v73", "v69", "v68"}) {
+            if (low.contains("_" + a) || low.contains("-" + a) || low.endsWith(a + ".bin") || low.contains(a + "_")) {
+                return a;
+            }
+        }
+        return "";
     }
 
     // --------------------------------------------------------- PowerProfile & Auto Governor
@@ -346,20 +441,26 @@ final class LocalSrEngine {
         File dec = new File(modelDir, SLOT_DEC);
         if (enc.isFile() && dit.isFile() && dec.isFile()) {
             long totalMb = (enc.length() + dit.length() + dec.length()) / (1024L * 1024L);
+            String archTag = !modelArch.isEmpty() ? ("[" + modelArch.toUpperCase(Locale.ROOT) + "] ") : "";
             String srcTag = (bundledVariant && !customOverride) ? "内置已就绪" : "已导入";
-            return srcTag + " (" + totalMb + " MB): " + shortenModelName(ditLabel, "DiT")
+            String base = srcTag + " " + archTag + "(" + totalMb + " MB): " + shortenModelName(ditLabel, "DiT")
                     + " + " + shortenModelName(encLabel, "Enc")
                     + " + " + shortenModelName(decLabel, "Dec");
+            if (isModelArchMismatch()) {
+                return "⚠️ 模型架构不匹配！已导入 " + modelArch + "，但本机为 " + deviceArch + "（请导入 " + deviceArch + " 模型包）";
+            }
+            return base;
         }
         if (bundledVariant) {
             return "正在准备内置 NPU 模型（首次启动自动解压）…";
         }
+        String rec = !deviceArch.isEmpty() ? ("（本机请导入 " + deviceArch + " 模型包 .zip）") : "（点下方「导入模型」载入 .zip / .bin）";
         StringBuilder miss = new StringBuilder("未就绪 · 缺少: ");
         boolean first = true;
         if (!enc.isFile()) { miss.append("Enc"); first = false; }
         if (!dit.isFile()) { if (!first) miss.append("/"); miss.append("DiT"); first = false; }
         if (!dec.isFile()) { if (!first) miss.append("/"); miss.append("Dec"); }
-        return miss.append("（点下方「导入模型」载入 .zip / .bin）").toString();
+        return miss.append(rec).toString();
     }
 
     // --------------------------------------------------------- Bundled & External Model Management
@@ -391,8 +492,11 @@ final class LocalSrEngine {
                         LocalSrNative.nativeRelease();
                     }
                     AssetManager am = appCtx.getAssets();
+                    String detectedArch = "";
                     for (int i = 0; i < bundledAssetFiles.length; i++) {
                         String fname = bundledAssetFiles[i];
+                        String a = inferArchFromName(fname);
+                        if (!a.isEmpty()) detectedArch = a;
                         String slot = classifySlot(fname, -1L);
                         if (slot == null) continue;
                         activeProgress = "解压内置模型 (" + (extracted + 1) + "/3): " + shortenModelName(fname, slot) + "…";
@@ -402,6 +506,7 @@ final class LocalSrEngine {
                             extracted++;
                         }
                     }
+                    modelArch = !detectedArch.isEmpty() ? detectedArch : "v75";
                     customOverride = false;
                     savedBundledSig = bundledSig;
                     saveModelMeta();
@@ -440,8 +545,11 @@ final class LocalSrEngine {
                         LocalSrNative.nativeRelease();
                     }
                     ContentResolver cr = appCtx.getContentResolver();
+                    String detectedArch = "";
                     for (Uri uri : uris) {
                         String name = queryDisplayName(cr, uri);
+                        String aFromUri = inferArchFromName(name);
+                        if (!aFromUri.isEmpty()) detectedArch = aFromUri;
                         boolean isZip = isZipUri(cr, uri, name);
                         if (isZip) {
                             try (InputStream rawIn = cr.openInputStream(uri);
@@ -450,7 +558,22 @@ final class LocalSrEngine {
                                 while ((ze = zin.getNextEntry()) != null) {
                                     if (ze.isDirectory()) continue;
                                     String ename = baseName(ze.getName());
+                                    if ("pack_manifest.json".equalsIgnoreCase(ename)) {
+                                        try {
+                                            ByteArrayOutputStream mbo = new ByteArrayOutputStream();
+                                            byte[] mb = new byte[4096];
+                                            int mn;
+                                            while ((mn = zin.read(mb)) > 0) mbo.write(mb, 0, mn);
+                                            JSONObject mo = new JSONObject(mbo.toString("UTF-8"));
+                                            String ma = mo.optString("arch", "").trim().toLowerCase(Locale.ROOT);
+                                            if (!ma.isEmpty()) detectedArch = ma;
+                                        } catch (Exception ignored) {
+                                        }
+                                        continue;
+                                    }
                                     if (!ename.toLowerCase(Locale.ROOT).endsWith(".bin")) continue;
+                                    String aFromBin = inferArchFromName(ename);
+                                    if (!aFromBin.isEmpty()) detectedArch = aFromBin;
                                     String slot = classifySlot(ename, ze.getSize());
                                     if (slot == null) continue;
                                     activeProgress = "导入模型: " + shortenModelName(ename, slot) + "…";
@@ -481,6 +604,7 @@ final class LocalSrEngine {
                         }
                     }
                     if (importedCount > 0) {
+                        modelArch = !detectedArch.isEmpty() ? detectedArch : "v75";
                         customOverride = true;
                         saveModelMeta();
                     }
@@ -499,8 +623,13 @@ final class LocalSrEngine {
             final boolean ok = importedCount > 0 && errMsg == null;
             final String msg;
             if (importedCount > 0) {
-                msg = "已导入 " + importedCount + " 个模型 (" + String.join("/", importedSlots) + ")"
-                        + (modelsReady ? " · 本地 NPU 已就绪！" : " · 还差其余分段");
+                if (isModelArchMismatch()) {
+                    msg = "⚠️ 已导入 " + modelArch + " 模型，但本机为 HTP " + deviceArch + "！请下载 " + deviceArch + " 模型包";
+                } else {
+                    msg = "已导入 " + importedCount + " 个 " + modelArch.toUpperCase(Locale.ROOT)
+                            + " 模型 (" + String.join("/", importedSlots) + ")"
+                            + (modelsReady ? " · 本地 NPU 已就绪！" : " · 还差其余分段");
+                }
             } else {
                 msg = errMsg != null ? errMsg : "未在所选文件中找到有效 .bin 模型";
             }
@@ -744,6 +873,10 @@ final class LocalSrEngine {
                 lastError = bundledVariant ? "内置模型尚未解压完成，请稍候" : "请先导入本地 SR 模型包 (.zip / .bin)";
                 return null;
             }
+            if (isModelArchMismatch()) {
+                lastError = "模型架构不匹配：当前模型为 " + modelArch + "，本机是 HTP " + deviceArch + "，请导入 " + deviceArch + " 模型包";
+                return null;
+            }
 
             LocalSrNative.nativeSetProfConfig(cornerMode, 0);
             String cornerTag = cornerShortName(cornerMode);
@@ -888,6 +1021,7 @@ final class LocalSrEngine {
             o.put("enc", encLabel);
             o.put("dit", ditLabel);
             o.put("dec", decLabel);
+            o.put("model_arch", modelArch);
             o.put("bundled_sig", savedBundledSig);
             o.put("custom_override", customOverride);
             writeAtomic(new File(modelDir, META_FILE), o.toString().getBytes("UTF-8"));
@@ -904,6 +1038,7 @@ final class LocalSrEngine {
                 encLabel = o.optString("enc", encLabel);
                 ditLabel = o.optString("dit", ditLabel);
                 decLabel = o.optString("dec", decLabel);
+                modelArch = o.optString("model_arch", modelArch);
                 savedBundledSig = o.optString("bundled_sig", savedBundledSig);
                 customOverride = o.optBoolean("custom_override", customOverride);
             } catch (Exception ignored) {
@@ -915,6 +1050,10 @@ final class LocalSrEngine {
         modelsReady = enc.isFile() && enc.length() > 1024L
                 && dit.isFile() && dit.length() > 1024L
                 && dec.isFile() && dec.length() > 1024L;
+        if (modelsReady && modelArch.isEmpty()) {
+            String inferred = inferArchFromName(ditLabel);
+            modelArch = !inferred.isEmpty() ? inferred : "v75";
+        }
     }
 
     private static String classifySlot(String filename, long sizeBytes) {

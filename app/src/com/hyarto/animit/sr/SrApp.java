@@ -20,6 +20,7 @@ public final class SrApp extends Application {
         localSr = new LocalSrEngine(this, ui);
         localSr.setPowerProfile(prefs.getPowerProfile());
         localSr.addListener(() -> BackgroundWorkService.syncState(SrApp.this));
+        localSr.probeDeviceAsync();
         // If bundled models exist in APK assets/sr_models/, extract asynchronously on first launch
         localSr.ensureBundledModelsExtractedAsync();
     }
