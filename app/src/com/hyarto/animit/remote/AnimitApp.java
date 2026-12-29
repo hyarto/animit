@@ -134,6 +134,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
 
     // --------------------------------------------------------- SyncManager.Listener
     @Override public void onState(boolean online, boolean syncing, String message) {
+        if (hqFetcher != null) hqFetcher.setLanOnlineHint(online);
         ui.post(() -> {
             remoteOnline = online;
             remoteSyncing = syncing;
