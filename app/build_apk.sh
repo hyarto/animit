@@ -22,8 +22,8 @@ KS=${KEYSTORE:-../keystore/animit-debug.keystore}
 KPW=${KEYSTORE_PASS:-android}
 [ -f "$KS" ] || { echo "keystore $KS missing"; exit 1; }
 
-VER_CODE=2
-VER_NAME=1.1.0
+VER_CODE=3
+VER_NAME=1.1.1
 
 # 1. Build libkfsr.so once
 ./build_native.sh
@@ -53,14 +53,13 @@ copy_htp_arch() {
 
 resolve_models_for_arch() {
   local arch="$1"
+  DIT_BIN=${DIT_BIN_OVERRIDE:-"/home/dev/qnnproject/work/kf_025b_k20_gan/qnn_${arch}/kf_student_025b_k20_gan_576x704_${arch}.bin"}
   if [ "$arch" = "v75" ]; then
     ENC_BIN=${ENC_BIN_OVERRIDE:-/home/dev/qnnproject/work/kf_075b/qnn_v2_576x704/pruned_flux_enc_576x704.bin}
-    DIT_BIN=${DIT_BIN_OVERRIDE:-/home/dev/qnnproject/work/kf_025b_k20/qnn_v75_576x704/kf_student_025b_k20_576x704.bin}
     DEC_BIN=${DEC_BIN_OVERRIDE:-/home/dev/qnnproject/work/kf_075b/qnn_v2_576x704/pyramid_tae_dec_576x704.bin}
   else
     local base="/home/dev/qnnproject/work/kf_025b_k20/multi_arch/qnn_${arch}"
     ENC_BIN=${ENC_BIN_OVERRIDE:-"${base}/pruned_flux_enc_576x704_${arch}.bin"}
-    DIT_BIN=${DIT_BIN_OVERRIDE:-"${base}/kf_student_025b_k20_576x704_${arch}.bin"}
     DEC_BIN=${DEC_BIN_OVERRIDE:-"${base}/pyramid_tae_dec_576x704_${arch}.bin"}
   fi
 }

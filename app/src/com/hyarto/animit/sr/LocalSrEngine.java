@@ -49,7 +49,7 @@ import java.util.zip.ZipInputStream;
  * and runs a 1-minute sliding-window + queue-depth Auto PowerProfile governor.
  */
 final class LocalSrEngine {
-    static final String MODEL_RELEASE_URL = "https://github.com/hyarto/animit/releases/tag/sr-models-025b-k20-v1";
+    static final String MODEL_RELEASE_URL = "https://github.com/hyarto/animit/releases/tag/sr-models-025b-k20-gan-v2";
 
     static final int POWER_AUTO   = 0; // <=4 imgs in last 60s & low backlog -> Turbo; heavier queue -> Normal (NOM)
     static final int POWER_NORMAL = 1; // Always Normal (DCVS_VOLTAGE_VCORNER_NOM + hardware DCVS + DSP sleep)
@@ -1071,6 +1071,7 @@ final class LocalSrEngine {
     private static String shortenModelName(String name, String fallback) {
         if (name == null || name.isEmpty()) return fallback;
         String s = baseName(name).replace(".bin", "").replace("_576x704", "");
+        if (s.contains("025b_k20_gan")) return "0.25B-K20-GAN";
         if (s.contains("025b_k20")) return "0.25B-K20";
         if (s.contains("034b")) return "0.34B-GAN";
         if (s.contains("075b")) return "0.75B";
