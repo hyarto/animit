@@ -44,7 +44,7 @@ import java.util.zip.ZipInputStream;
  * existing v2.0/v2.1 extracted models are automatically migrated in-place on upgrade.
  */
 final class LocalSrEngine {
-    static final String MODEL_RELEASE_URL = "https://github.com/hyarto/animit/releases/tag/sr-models-025b-k20-v1";
+    static final String MODEL_RELEASE_URL = "https://github.com/hyarto/animit/releases/tag/sr-models-025b-k20-gan-v2";
 
     // Local NPU PowerProfile modes
     static final int POWER_AUTO   = 0; // <=4 imgs in last 60s & low backlog -> Turbo; heavier queue -> Normal (NOM)
@@ -948,6 +948,7 @@ final class LocalSrEngine {
     private static String shortenModelName(String name, String fallback) {
         if (name == null || name.isEmpty()) return fallback;
         String s = baseName(name).replace(".bin", "").replace("_576x704", "");
+        if (s.contains("025b_k20_gan")) return "0.25B-K20-GAN";
         if (s.contains("025b_k20")) return "0.25B-K20";
         if (s.contains("034b")) return "0.34B-GAN";
         if (s.contains("075b")) return "0.75B";

@@ -18,23 +18,26 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 23 --version-name 2.5.0 \
+  --version-code 24 --version-name 2.5.1 \
   -o build/base.apk
 
 # 3. Java -> DEX
 javac --release 11 -Xlint:-options -cp "$AJ" -d build/classes $(find src -name '*.java')
 "$BT/d8" --release --min-api 29 --lib "$AJ" --output build/apk $(find build/classes -name '*.class')
 
-# 4. Bundle native JNI + QAIRT 2.53.40 HTP v75 runtime libs (~24 MB)
+# 4. Bundle native JNI + QAIRT 2.53.40 HTP V73/V75/V79/V81 runtime libs (compressed ~23 MB)
 L=build/apk/lib/arm64-v8a
 cp build/jniLibs/arm64-v8a/libkfsr.so "$L/"
 cp "$QAIRT/lib/aarch64-android/libQnnHtp.so" "$L/"
-cp "$QAIRT/lib/aarch64-android/libQnnHtpV75Stub.so" "$L/"
 cp "$QAIRT/lib/aarch64-android/libQnnSystem.so" "$L/"
-cp "$QAIRT/lib/hexagon-v75/unsigned/libQnnHtpV75Skel.so" "$L/"
+for a in v73 v75 v79 v81; do
+  u="${a^^}"
+  cp "$QAIRT/lib/aarch64-android/libQnnHtp${u}Stub.so" "$L/"
+  cp "$QAIRT/lib/hexagon-${a}/unsigned/libQnnHtp${u}Skel.so" "$L/"
+done
 
 cp build/base.apk build/unsigned.apk
-(cd build/apk && zip -q0r ../unsigned.apk lib && zip -qr ../unsigned.apk classes.dex)
+(cd build/apk && zip -qr ../unsigned.apk lib classes.dex)
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 
 KS=${KEYSTORE:-../keystore/animit-debug.keystore}

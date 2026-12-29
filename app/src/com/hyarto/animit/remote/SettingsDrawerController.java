@@ -268,7 +268,7 @@ final class SettingsDrawerController {
             autoSave.setLocalSrFallback(next);
             updateAutoSaveUi();
         });
-        preferLocalBtn = uiKit.pill("优先本地 0.25B-K20: 关", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        preferLocalBtn = uiKit.pill("优先本地 0.25B-GAN: 关", UiKit.SURFACE2, UiKit.TEXT, () -> {
             boolean next = !autoSave.isPreferLocalSr();
             prefs.setPreferLocalSr(next);
             autoSave.setPreferLocalSr(next);
@@ -509,7 +509,7 @@ final class SettingsDrawerController {
         }
         if (preferLocalBtn != null) {
             boolean plOn = autoSave.isPreferLocalSr();
-            preferLocalBtn.setText(plOn ? "优先本地 0.25B-K20: 开" : "优先本地 0.25B-K20: 关");
+            preferLocalBtn.setText(plOn ? "优先本地 0.25B-GAN: 开" : "优先本地 0.25B-GAN: 关");
             preferLocalBtn.setBackground(uiKit.ripple(
                     plOn ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
             preferLocalBtn.setTextColor(plOn ? Color.WHITE : UiKit.TEXT);
