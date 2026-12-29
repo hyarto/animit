@@ -1,13 +1,13 @@
-package com.hyarto.animit.remote;
+package com.hyarto.animit.sr;
 
-/** Thin JNI binding to libkfsr.so (QNN HTP v75 resident 3-stage Mini-SR engine). */
+/** JNI bridge to libkfsr.so (Resident 3-stage QNN HTP v75 Kandinsky-Flash Mini-SR). */
 final class LocalSrNative {
-    interface TileProgressCallback {
+    interface TileProgress {
         void onTile(int done, int total);
     }
 
     private static volatile boolean libLoaded = false;
-    private static volatile String loadErr = null;
+    private static volatile String loadError = null;
 
     static {
         try {
@@ -15,33 +15,25 @@ final class LocalSrNative {
             libLoaded = true;
         } catch (Throwable t) {
             libLoaded = false;
-            loadErr = t.getMessage();
+            loadError = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
         }
     }
-
-    private LocalSrNative() {}
 
     static boolean isLibraryAvailable() {
         return libLoaded;
     }
 
     static String getLibraryError() {
-        return loadErr;
+        return loadError;
     }
 
     static native boolean nativeIsLoaded();
-
-    static native String nativeInit(String libDir, String encPath, String ditPath, String decPath);
-
+    static native String nativeInit(String libDir, String encBin, String ditBin, String decBin);
     static native void nativeSetPerf(boolean burst);
-
     static native void nativeSetProfConfig(int cornerMode, int rpcPollUs);
-
     static native void nativeRelease();
-
     static native String nativeUpscaleRgb(
             byte[] srcRgb, int sw, int sh, float scale, boolean colorFix,
-            byte[] outRgb, int[] statsOut, TileProgressCallback progressCb);
-
+            byte[] outRgb, int[] statsOut, TileProgress progress);
     static native byte[] nativeEncodeRgbToPng(byte[] rgb, int w, int h);
 }

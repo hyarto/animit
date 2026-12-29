@@ -1,4 +1,4 @@
-package com.hyarto.animit.remote;
+package com.hyarto.animit.sr;
 
 import android.content.Context;
 import android.os.Build;

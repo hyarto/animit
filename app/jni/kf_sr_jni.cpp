@@ -488,13 +488,13 @@ static std::string jstr(JNIEnv* env, jstring s) {
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeIsLoaded(JNIEnv*, jclass) {
+Java_com_hyarto_animit_sr_LocalSrNative_nativeIsLoaded(JNIEnv*, jclass) {
   // Lock-free atomic read: NEVER block UI thread while nativeInit/nativeUpscaleRgb holds g_mu!
   return g_loaded.load(std::memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
+Java_com_hyarto_animit_sr_LocalSrNative_nativeInit(
     JNIEnv* env, jclass, jstring jLibDir, jstring jEnc, jstring jDit, jstring jDec) {
   std::lock_guard<std::mutex> lk(g_mu);
   if (g_loaded.load(std::memory_order_acquire)) return nullptr;
@@ -599,7 +599,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
 }
 
 JNIEXPORT void JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeSetProfConfig(JNIEnv*, jclass, jint cornerMode, jint rpcPollUs) {
+Java_com_hyarto_animit_sr_LocalSrNative_nativeSetProfConfig(JNIEnv*, jclass, jint cornerMode, jint rpcPollUs) {
   std::lock_guard<std::mutex> lk(g_mu);
   if (g_profCornerMode == cornerMode && g_profRpcPollUs == rpcPollUs) return;
   g_profCornerMode = cornerMode;
@@ -611,19 +611,19 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeSetProfConfig(JNIEnv*, jclass,
 }
 
 JNIEXPORT void JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeSetPerf(JNIEnv*, jclass, jboolean burst) {
+Java_com_hyarto_animit_sr_LocalSrNative_nativeSetPerf(JNIEnv*, jclass, jboolean burst) {
   std::lock_guard<std::mutex> lk(g_mu);
   if (g_loaded.load(std::memory_order_acquire)) setPerfLocked(burst == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeRelease(JNIEnv*, jclass) {
+Java_com_hyarto_animit_sr_LocalSrNative_nativeRelease(JNIEnv*, jclass) {
   std::lock_guard<std::mutex> lk(g_mu);
   releaseAllLocked();
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
+Java_com_hyarto_animit_sr_LocalSrNative_nativeUpscaleRgb(
     JNIEnv* env, jclass, jbyteArray jSrcRgb, jint sw, jint sh, jfloat scale,
     jboolean doColorFix, jbyteArray jOutRgb, jintArray jStats, jobject jProgCb) {
   std::lock_guard<std::mutex> lk(g_mu);
@@ -822,7 +822,7 @@ static void appendChunk(std::vector<uint8_t>& out, const char type[4], const uin
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_hyarto_animit_remote_LocalSrNative_nativeEncodeRgbToPng(
+Java_com_hyarto_animit_sr_LocalSrNative_nativeEncodeRgbToPng(
     JNIEnv* env, jclass, jbyteArray jRgb, jint w, jint h) {
   if (!jRgb || w <= 0 || h <= 0) return nullptr;
   size_t stride = (size_t)w * 3;

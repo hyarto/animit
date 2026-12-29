@@ -1,4 +1,4 @@
-package com.hyarto.animit.remote;
+package com.hyarto.animit.sr;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
