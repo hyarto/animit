@@ -120,7 +120,25 @@ final class SrTabController implements LocalSrEngine.StateListener {
             }
         });
         uiKit.addChip(modelRow, importModelBtn);
-        modelRow.addView(dlModelBtn);
+        uiKit.addChip(modelRow, dlModelBtn);
+        modelRow.addView(uiKit.pill("⚡ NPU测速", UiKit.SURFACE2, UiKit.WARN_AMBER, () -> {
+            if (!engine.hasAllModels()) {
+                Toast.makeText(ctx, "请先导入模型包再测速", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (engine.isBusy()) {
+                Toast.makeText(ctx, "当前有任务在运行，请稍候", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Toast.makeText(ctx, "开始 2 档 NPU 基准测速（约 5 秒）…", Toast.LENGTH_SHORT).show();
+            engine.runProfileMatrixAsync(rep -> {
+                if (previewInfoTv != null && rep != null && !rep.isEmpty()) {
+                    previewInfoTv.setText(rep);
+                    previewInfoTv.setVisibility(View.VISIBLE);
+                }
+                Toast.makeText(ctx, "NPU 测速完成！", Toast.LENGTH_SHORT).show();
+            });
+        }));
         card.addView(modelRow);
 
         // Primary Pick CTA + options row

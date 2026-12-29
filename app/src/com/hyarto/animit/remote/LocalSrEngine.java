@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -133,7 +134,7 @@ final class LocalSrEngine {
     private final File expDir;
     private final File modelDir;
     private final ExecutorService serialExec = Executors.newSingleThreadExecutor(r -> new Thread(() -> {
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
         r.run();
     }, "LocalSrWorker"));
     private final Object nativeLock = new Object();
@@ -371,7 +372,7 @@ final class LocalSrEngine {
             lastError = "未导入本地 SR 模型包";
             return null;
         }
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
         ui.removeCallbacks(idleUnloadTick);
         pendingJobs.incrementAndGet();
         try {
@@ -434,6 +435,71 @@ final class LocalSrEngine {
             }
         });
         return job;
+    }
+
+    /** Runs a quick 2-mode NPU benchmark (Turbo vs Burst, 544x960->1088x1920) + PNG decode sanity check. */
+    void runProfileMatrixAsync(ProgressCallback doneCb) {
+        if (!modelsReady) {
+            if (doneCb != null) ui.post(() -> doneCb.onProgress("请先导入本地模型包"));
+            return;
+        }
+        ui.removeCallbacks(idleUnloadTick);
+        pendingJobs.incrementAndGet();
+        serialExec.execute(() -> {
+            StringBuilder report = new StringBuilder();
+            Bitmap synth = Bitmap.createBitmap(544, 960, Bitmap.Config.ARGB_8888);
+            int[] px = new int[544 * 960];
+            for (int y = 0; y < 960; y++) {
+                for (int x = 0; x < 544; x++) {
+                    px[y * 544 + x] = 0xFF000000 | ((x & 0xFF) << 16) | ((y & 0xFF) << 8) | (((x + y) >> 1) & 0xFF);
+                }
+            }
+            synth.setPixels(px, 0, 544, 0, 0, 544, 960);
+            try {
+                int[][] cases = new int[][]{
+                        // {threadPrio, cornerMode(1=turbo,2=burst), rpcPollUs}
+                        {android.os.Process.THREAD_PRIORITY_DEFAULT, 1, 0},
+                        {android.os.Process.THREAD_PRIORITY_DEFAULT, 2, 0},
+                };
+                String[] names = new String[]{"Turbo(旧档)", "Burst(v2.4满血)"};
+                for (int i = 0; i < cases.length; i++) {
+                    android.os.Process.setThreadPriority(cases[i][0]);
+                    LocalSrNative.nativeSetProfConfig(cases[i][1], cases[i][2]);
+                    final String nm = names[i];
+                    activeProgress = "NPU 测速 " + (i + 1) + "/" + cases.length + " (" + nm + ")…";
+                    notifyChanged();
+                    Log.i("LocalSrProf", "=== BENCH CASE " + nm + " ===");
+                    UpscaleResult r = runLocalOnBitmap(synth, 2.0f, true, null);
+                    if (r != null) {
+                        Bitmap chk = BitmapFactory.decodeByteArray(r.pngBytes, 0, r.pngBytes.length);
+                        boolean pngOk = (chk != null && chk.getWidth() == r.outW && chk.getHeight() == r.outH);
+                        if (chk != null) chk.recycle();
+                        String line = nm + " -> " + lastTimingSummary + (pngOk ? " [PNG OK]" : " [PNG ERR]");
+                        Log.i("LocalSrProf", "RESULT " + line);
+                        if (report.length() > 0) report.append("\n");
+                        report.append(line);
+                    }
+                }
+                // Restore optimal production config (default prio + BURST + interrupt-driven FastRPC)
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
+                LocalSrNative.nativeSetProfConfig(2, 0);
+            } finally {
+                synth.recycle();
+                int rem = pendingJobs.decrementAndGet();
+                if (rem <= 0) {
+                    activeProgress = null;
+                    synchronized (nativeLock) {
+                        if (LocalSrNative.isLibraryAvailable() && LocalSrNative.nativeIsLoaded()) {
+                            LocalSrNative.nativeSetPerf(false);
+                        }
+                    }
+                    scheduleIdleUnload();
+                }
+                notifyChanged();
+                final String out = report.toString();
+                if (doneCb != null) ui.post(() -> doneCb.onProgress(out));
+            }
+        });
     }
 
     private void runExpJob(ExpJob job, String serverSrUrl) {
@@ -556,19 +622,24 @@ final class LocalSrEngine {
                 }
             }
 
+            byte[] outRgb;
+            int[] stats = new int[12];
             int sw = srcBmp.getWidth();
             int sh = srcBmp.getHeight();
             int dw = Math.max(64, Math.round(sw * scale));
             int dh = Math.max(64, Math.round(sh * scale));
 
+            long tAll0 = System.nanoTime();
+            long tRgbIn0 = System.nanoTime();
             byte[] srcRgb = bitmapToRgbBytes(srcBmp);
-            byte[] outRgb = new byte[dw * dh * 3];
-            int[] stats = new int[7];
+            int rgbInMs = (int) ((System.nanoTime() - tRgbIn0) / 1_000_000L);
+            outRgb = new byte[dw * dh * 3];
 
             if (progCb != null) progCb.onProgress("NPU 推理中…");
             activeProgress = "本地 NPU 2×超分中…";
             notifyChanged();
 
+            long tJni0 = System.nanoTime();
             String err = LocalSrNative.nativeUpscaleRgb(
                     srcRgb, sw, sh, scale, colorFix, outRgb, stats,
                     (done, total) -> {
@@ -578,27 +649,50 @@ final class LocalSrEngine {
                         notifyChanged();
                     }
             );
+            int jniWallMs = (int) ((System.nanoTime() - tJni0) / 1_000_000L);
             if (err != null) {
                 lastError = "NPU 推理失败: " + err;
                 return null;
             }
 
-            if (progCb != null) progCb.onProgress("编码 PNG…");
-            Bitmap outBmp = rgbBytesToBitmap(outRgb, dw, dh);
-            byte[] pngBytes;
-            try {
-                ByteArrayOutputStream bo = new ByteArrayOutputStream(dw * dh / 2);
-                outBmp.compress(Bitmap.CompressFormat.PNG, 100, bo);
-                pngBytes = bo.toByteArray();
-            } finally {
-                outBmp.recycle();
+            // Fast native RGB24 zlib(level=1) PNG encoding (~100ms vs Skia 1,488ms!)
+            if (progCb != null) progCb.onProgress("极速编码 PNG…");
+            long tPng0 = System.nanoTime();
+            byte[] pngBytes = LocalSrNative.nativeEncodeRgbToPng(outRgb, dw, dh);
+            if (pngBytes == null) {
+                // Fallback to Skia only if native zlib failed
+                Bitmap outBmp = rgbBytesToBitmap(outRgb, dw, dh);
+                try {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream(dw * dh / 2);
+                    outBmp.compress(Bitmap.CompressFormat.PNG, 100, bo);
+                    pngBytes = bo.toByteArray();
+                } finally {
+                    outBmp.recycle();
+                }
             }
+            int pngEncMs = (int) ((System.nanoTime() - tPng0) / 1_000_000L);
+            int wallTotalMs = (int) ((System.nanoTime() - tAll0) / 1_000_000L);
 
+            Log.i("LocalSrProf", String.format(Locale.US,
+                    "JAVA_PROF %dx%d->%dx%d tiles=%d | wall=%dms | rgbIn=%d jni=%d [NPU=%d(e=%d d=%d p=%d) bic=%d io=%d blend=%d cf=%d perfRc=0x%x] fastPng=%d (%dKB)",
+                    sw, sh, stats[0], stats[1], stats[2], wallTotalMs,
+                    rgbInMs, jniWallMs, (stats[3] + stats[4] + stats[5]),
+                    stats[3], stats[4], stats[5], stats[7], stats[8], stats[9], stats[10], stats[11],
+                    pngEncMs, pngBytes.length / 1024));
+
+            String profTag = String.format(Locale.US,
+                    "本地NPU(jni=%.2fs, NPU=%.2fs, fastPng=%.2fs)",
+                    jniWallMs / 1000.0, (stats[3] + stats[4] + stats[5]) / 1000.0, pngEncMs / 1000.0);
             UpscaleResult r = new UpscaleResult(
                     pngBytes, sw, sh, stats[0], stats[1], stats[2],
-                    stats[3], stats[4], stats[5], stats[6],
-                    "本地 NPU " + shortenModelName(ditLabel, "0.25B"));
-            lastTimingSummary = r.summaryLine();
+                    stats[3], stats[4], stats[5], wallTotalMs, profTag);
+            lastTimingSummary = String.format(Locale.US,
+                    "%d×%d→%d×%d · 总%.2fs | NPU %.2fs (E%.2f+D%.2f+P%.2f) | CPU %.2fs | PNG %.2fs",
+                    sw, sh, stats[0], stats[1], wallTotalMs / 1000.0,
+                    (stats[3] + stats[4] + stats[5]) / 1000.0,
+                    stats[3] / 1000.0, stats[4] / 1000.0, stats[5] / 1000.0,
+                    (stats[7] + stats[8] + stats[9] + stats[10] + rgbInMs) / 1000.0,
+                    pngEncMs / 1000.0);
             lastError = null;
             return r;
         }

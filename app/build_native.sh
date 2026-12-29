@@ -13,6 +13,6 @@ mkdir -p build/jniLibs/arm64-v8a
   -I"$Q" -I"$Q/HTP" -I"$Q/System" -I"$JI" -I"$JI/linux" \
   jni/kf_sr_jni.cpp \
   -o build/jniLibs/arm64-v8a/libkfsr.so \
-  -llog -ldl -static-libstdc++ -Wl,-z,max-page-size=16384
+  -llog -ldl -lz -static-libstdc++ -Wl,-z,max-page-size=16384
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded build/jniLibs/arm64-v8a/libkfsr.so
 ls -lh build/jniLibs/arm64-v8a/libkfsr.so

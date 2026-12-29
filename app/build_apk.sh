@@ -18,7 +18,7 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 20 --version-name 2.3.0 \
+  --version-code 22 --version-name 2.4.0 \
   -o build/base.apk
 
 # 3. Java -> DEX
@@ -42,5 +42,5 @@ KPW=${KEYSTORE_PASS:-android}
 [ -f "$KS" ] || { echo "keystore $KS missing"; exit 1; }
 "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KPW" --key-pass "pass:$KPW" --ks-key-alias animit \
   --out build/animit-remote.apk build/aligned.apk
-"$BT/apksigner" verify --verbose build/animit-remote.apk | head -n 6
+"$BT/apksigner" verify build/animit-remote.apk
 ls -lh build/animit-remote.apk

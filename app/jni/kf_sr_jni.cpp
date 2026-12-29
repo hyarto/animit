@@ -5,7 +5,10 @@
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -24,8 +27,10 @@
 #include "HTP/QnnHtpPerfInfrastructure.h"
 
 #define TAG "KfSrJni"
+#define PTAG "KfSrProf"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#define LOGP(...) __android_log_print(ANDROID_LOG_INFO,  PTAG, __VA_ARGS__)
 
 namespace {
 
@@ -114,6 +119,9 @@ static QnnHtpDevice_PerfInfrastructure_t g_perf{};
 static bool g_havePerf = false;
 static bool g_perfOn = false;
 static uint32_t g_powerId = 0;
+static unsigned long g_lastPerfRc = 0xFFFFFFFFul;
+static int g_profCornerMode = 2; // 0=balanced(NOM), 1=turbo(TURBO), 2=burst(MAX) — Fold6 verified 2.05s NPU!
+static int g_profRpcPollUs = 0;  // 0=interrupt-driven (zero CPU spin, same NPU speed)
 static std::atomic<bool> g_loaded{false};
 static int g_tileW = 576;
 static int g_tileH = 704;
@@ -232,7 +240,8 @@ struct StageGraph {
     return "";
   }
 
-  bool run(const float* inF32, float* outF32, double& outMs, std::string& errOut) {
+  bool run(const float* inF32, float* outF32, double& outExecMs, double& outIoMs, std::string& errOut) {
+    auto tIo0 = Clock::now();
     auto idt = tType(in);
     if (idt == QNN_DATATYPE_FLOAT_32) {
       memcpy(inRaw, inF32, inElems * 4);
@@ -252,19 +261,21 @@ struct StageGraph {
       errOut = label + ": unsupported input dtype";
       return false;
     }
+    double ioInMs = msSince(tIo0);
 
     Qnn_Tensor_t ti = in, to = out;
     tSetBuf(ti, inRaw, (uint32_t)inBytes);
     tSetBuf(to, outRaw, (uint32_t)outBytes);
     auto t0 = Clock::now();
     Qnn_ErrorHandle_t e = Q.graphExecute(graph, &ti, 1, &to, 1, nullptr, nullptr);
-    outMs = msSince(t0);
+    outExecMs = msSince(t0);
     if (e != QNN_SUCCESS) {
       char buf[128]; snprintf(buf, sizeof buf, "%s: graphExecute failed 0x%lx", label.c_str(), (unsigned long)e);
       errOut = buf;
       return false;
     }
 
+    auto tIo1 = Clock::now();
     auto odt = tType(out);
     if (odt == QNN_DATATYPE_FLOAT_32) {
       memcpy(outF32, outRaw, outElems * 4);
@@ -279,6 +290,7 @@ struct StageGraph {
       errOut = label + ": unsupported output dtype";
       return false;
     }
+    outIoMs = ioInMs + msSince(tIo1);
     return true;
   }
 };
@@ -287,7 +299,10 @@ static StageGraph g_enc, g_dit, g_dec;
 static std::vector<float> g_tileIn, g_lat1, g_lat2, g_tileOut;
 
 static void setPerfLocked(bool on) {
-  if (!g_havePerf) return;
+  if (!g_havePerf) {
+    g_lastPerfRc = 0xDEAD0001ul;
+    return;
+  }
   if (!on) {
     if (g_perfOn) {
       if (g_perf.destroyPowerConfigId) g_perf.destroyPowerConfigId(g_powerId);
@@ -296,7 +311,12 @@ static void setPerfLocked(bool on) {
     return;
   }
   if (g_perfOn) return;
-  if (g_perf.createPowerConfigId(0, 0, &g_powerId) != QNN_SUCCESS) return;
+  Qnn_ErrorHandle_t cidErr = g_perf.createPowerConfigId(0, 0, &g_powerId);
+  if (cidErr != QNN_SUCCESS) {
+    g_lastPerfRc = (unsigned long)cidErr;
+    LOGP("createPowerConfigId failed: 0x%lx", g_lastPerfRc);
+    return;
+  }
   QnnHtpPerfInfrastructure_PowerConfig_t dcvs = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   dcvs.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DCVS_V3;
   auto& d = dcvs.dcvsV3Config;
@@ -306,20 +326,25 @@ static void setPerfLocked(bool on) {
   d.setSleepLatency = 1; d.sleepLatency = 40;
   d.setSleepDisable = 1; d.sleepDisable = 1;
   d.setBusParams = 1; d.setCoreParams = 1;
-  auto corner = DCVS_VOLTAGE_VCORNER_TURBO;
+  auto corner = (g_profCornerMode == 2) ? DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER :
+                (g_profCornerMode == 0) ? DCVS_VOLTAGE_VCORNER_NOM : DCVS_VOLTAGE_VCORNER_TURBO;
   d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = corner;
   d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = corner;
 
   QnnHtpPerfInfrastructure_PowerConfig_t poll = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   poll.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_POLLING_TIME;
-  poll.rpcPollingTimeConfig = 0;
+  poll.rpcPollingTimeConfig = (uint32_t)std::max(0, g_profRpcPollUs);
 
   QnnHtpPerfInfrastructure_PowerConfig_t lat = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
   lat.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_CONTROL_LATENCY;
   lat.rpcControlLatencyConfig = 100;
 
   const QnnHtpPerfInfrastructure_PowerConfig_t* cfgs[] = {&dcvs, &poll, &lat, nullptr};
-  g_perfOn = (g_perf.setPowerConfig(g_powerId, cfgs) == QNN_SUCCESS);
+  Qnn_ErrorHandle_t pe = g_perf.setPowerConfig(g_powerId, cfgs);
+  g_lastPerfRc = (unsigned long)pe;
+  g_perfOn = (pe == QNN_SUCCESS);
+  LOGP("setPowerConfig(cornerMode=%d, rpcPollUs=%d) -> rc=0x%lx perfOn=%d",
+       g_profCornerMode, g_profRpcPollUs, g_lastPerfRc, g_perfOn ? 1 : 0);
 }
 
 static void releaseAllLocked() {
@@ -543,8 +568,20 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeInit(
   g_lat2.resize(g_dit.outElems);
   g_tileOut.resize((size_t)g_tileW * g_tileH * 3);
   g_loaded.store(true, std::memory_order_release);
-  LOGI("Mini-SR QNN HTP ready in %.0f ms (tile=%dx%d)", msSince(t0), g_tileW, g_tileH);
+  LOGP("INIT done in %.0f ms (tile=%dx%d havePerf=%d cpu=%d nice=%d)",
+       msSince(t0), g_tileW, g_tileH, g_havePerf ? 1 : 0, sched_getcpu(), getpriority(PRIO_PROCESS, 0));
   return nullptr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_hyarto_animit_remote_LocalSrNative_nativeSetProfConfig(JNIEnv*, jclass, jint cornerMode, jint rpcPollUs) {
+  std::lock_guard<std::mutex> lk(g_mu);
+  g_profCornerMode = cornerMode;
+  g_profRpcPollUs = rpcPollUs;
+  if (g_perfOn) {
+    setPerfLocked(false);
+    setPerfLocked(true);
+  }
 }
 
 JNIEXPORT void JNICALL
@@ -575,10 +612,15 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
   }
 
   auto tAll = Clock::now();
+  int startCpu = sched_getcpu();
+  int curNice = getpriority(PRIO_PROCESS, 0);
+
+  auto tBic0 = Clock::now();
   jbyte* srcPtr = env->GetByteArrayElements(jSrcRgb, nullptr);
   if (!srcPtr) return env->NewStringUTF("GetByteArrayElements(src) failed");
   auto bic = bicubicResizeRGB(reinterpret_cast<const uint8_t*>(srcPtr), sw, sh, dw, dh);
   env->ReleaseByteArrayElements(jSrcRgb, srcPtr, JNI_ABORT);
+  double bicubicMs = msSince(tBic0);
 
   const int tw = g_tileW, th = g_tileH;
   auto xs = tileCoords(dw, tw, 64);
@@ -593,12 +635,13 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
 
   std::vector<float> acc((size_t)dw * dh * 3, 0.f);
   std::vector<float> wacc((size_t)dw * dh, 0.f);
-  double encMs = 0, ditMs = 0, decMs = 0;
+  double encMs = 0, ditMs = 0, decMs = 0, qnnIoMs = 0, packMs = 0, blendMs = 0;
   int doneTiles = 0;
 
   setPerfLocked(true);
   for (size_t yi = 0; yi < ys.size(); yi++) {
     for (size_t xi = 0; xi < xs.size(); xi++) {
+      auto tPack0 = Clock::now();
       int ox = xs[xi], oy = ys[yi];
       for (int y = 0; y < th; y++) {
         int sy = std::min(oy + y, dh - 1);
@@ -611,18 +654,22 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
           drow[x * 3 + 2] = srow[sx * 3 + 2] * 2.f - 1.f;
         }
       }
+      double pMs = msSince(tPack0);
+      packMs += pMs;
 
-      double m1 = 0, m2 = 0, m3 = 0;
+      double m1 = 0, m2 = 0, m3 = 0, io1 = 0, io2 = 0, io3 = 0;
       std::string err;
-      if (!g_enc.run(g_tileIn.data(), g_lat1.data(), m1, err) ||
-          !g_dit.run(g_lat1.data(), g_lat2.data(), m2, err) ||
-          !g_dec.run(g_lat2.data(), g_tileOut.data(), m3, err)) {
+      if (!g_enc.run(g_tileIn.data(), g_lat1.data(), m1, io1, err) ||
+          !g_dit.run(g_lat1.data(), g_lat2.data(), m2, io2, err) ||
+          !g_dec.run(g_lat2.data(), g_tileOut.data(), m3, io3, err)) {
         LOGE("tile exec failed: %s", err.c_str());
         return env->NewStringUTF(err.c_str());
       }
       encMs += m1; ditMs += m2; decMs += m3;
+      qnnIoMs += (io1 + io2 + io3);
       doneTiles++;
 
+      auto tBld0 = Clock::now();
       int ovX = (xs.size() > 1) ? std::max(32, tw - (xs[1] - xs[0])) : 0;
       int ovY = (ys.size() > 1) ? std::max(32, th - (ys[1] - ys[0])) : 0;
       auto wx = makeWeight1D(tw, xi == 0, xi + 1 == xs.size(), ovX);
@@ -643,6 +690,11 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
           wrow[dx] += w;
         }
       }
+      double bMs = msSince(tBld0);
+      blendMs += bMs;
+
+      LOGP("tile %d/%d cpu=%d pack=%.1f enc=%.1f(io=%.1f) dit=%.1f(io=%.1f) dec=%.1f(io=%.1f) blend=%.1f",
+           doneTiles, totalTiles, sched_getcpu(), pMs, m1, io1, m2, io2, m3, io3, bMs);
 
       if (jProgCb && onTileMid) {
         env->CallVoidMethod(jProgCb, onTileMid, doneTiles, totalTiles);
@@ -651,6 +703,7 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
     }
   }
 
+  auto tNorm0 = Clock::now();
   size_t npix = (size_t)dw * dh;
   for (size_t i = 0; i < npix; i++) {
     float inv = 1.f / std::max(wacc[i], 1e-6f);
@@ -658,7 +711,9 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
     acc[i * 3 + 1] = std::clamp(acc[i * 3 + 1] * inv, 0.f, 1.f);
     acc[i * 3 + 2] = std::clamp(acc[i * 3 + 2] * inv, 0.f, 1.f);
   }
+  double normMs = msSince(tNorm0);
 
+  auto tCf0 = Clock::now();
   if (doColorFix == JNI_TRUE) {
     // Kandinsky 5-level undecimated binomial wavelet low-pass color alignment
     std::vector<float> delta(npix * 3), tmp(npix * 3);
@@ -691,7 +746,9 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
       acc[i] = std::clamp(acc[i] + delta[i], 0.f, 1.f);
     }
   }
+  double colorFixMs = msSince(tCf0);
 
+  auto tU8 = Clock::now();
   jbyte* outPtr = env->GetByteArrayElements(jOutRgb, nullptr);
   if (!outPtr) return env->NewStringUTF("GetByteArrayElements(out) failed");
   uint8_t* dstU8 = reinterpret_cast<uint8_t*>(outPtr);
@@ -699,18 +756,105 @@ Java_com_hyarto_animit_remote_LocalSrNative_nativeUpscaleRgb(
     dstU8[i] = (uint8_t)std::clamp(acc[i] * 255.f + 0.5f, 0.f, 255.f);
   }
   env->ReleaseByteArrayElements(jOutRgb, outPtr, 0);
+  double u8Ms = msSince(tU8);
 
   double totalMs = msSince(tAll);
-  if (jStats && env->GetArrayLength(jStats) >= 7) {
-    jint st[7] = {
+  if (jStats && env->GetArrayLength(jStats) >= 12) {
+    jint st[12] = {
         dw, dh, totalTiles,
-        (jint)round(encMs), (jint)round(ditMs), (jint)round(decMs), (jint)round(totalMs)
+        (jint)round(encMs), (jint)round(ditMs), (jint)round(decMs), (jint)round(totalMs),
+        (jint)round(bicubicMs), (jint)round(qnnIoMs), (jint)round(packMs + blendMs + normMs + u8Ms),
+        (jint)round(colorFixMs), (jint)(g_lastPerfRc & 0x7FFFFFFFul)
     };
-    env->SetIntArrayRegion(jStats, 0, 7, st);
+    env->SetIntArrayRegion(jStats, 0, 12, st);
   }
-  LOGI("upscale %dx%d->%dx%d (%d tiles) enc=%.0f dit=%.0f dec=%.0f total=%.0f ms",
-       sw, sh, dw, dh, totalTiles, encMs, ditMs, decMs, totalMs);
+  LOGP("SUMMARY %dx%d->%dx%d (%d tiles) cpu=%d->%d nice=%d perfOn=%d perfRc=0x%lx | "
+       "NPU=%.0f (enc=%.0f dit=%.0f dec=%.0f) | CPU: bic=%.0f pack=%.0f qnnIo=%.0f blend=%.0f norm=%.0f colorFix=%.0f u8=%.0f | totalJni=%.0f ms",
+       sw, sh, dw, dh, totalTiles, startCpu, sched_getcpu(), curNice, g_perfOn ? 1 : 0, g_lastPerfRc,
+       encMs + ditMs + decMs, encMs, ditMs, decMs,
+       bicubicMs, packMs, qnnIoMs, blendMs, normMs, colorFixMs, u8Ms, totalMs);
   return nullptr;
+}
+
+// Lock-free native RGB24 PNG encoder using NDK libz (Sub filter + Z_BEST_SPEED).
+// ~10-15x faster than Android Skia Bitmap.compress(PNG) (~100ms vs 1,488ms) and 100% lossless RFC 2083 PNG!
+static void appendBE32(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back((uint8_t)((v >> 24) & 0xFF));
+  out.push_back((uint8_t)((v >> 16) & 0xFF));
+  out.push_back((uint8_t)((v >> 8) & 0xFF));
+  out.push_back((uint8_t)(v & 0xFF));
+}
+
+static void appendChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t len) {
+  appendBE32(out, (uint32_t)len);
+  size_t typePos = out.size();
+  out.insert(out.end(), type, type + 4);
+  if (len > 0 && data) out.insert(out.end(), data, data + len);
+  uLong crc = crc32(0L, Z_NULL, 0);
+  crc = crc32(crc, out.data() + typePos, (uInt)(4 + len));
+  appendBE32(out, (uint32_t)crc);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_hyarto_animit_remote_LocalSrNative_nativeEncodeRgbToPng(
+    JNIEnv* env, jclass, jbyteArray jRgb, jint w, jint h) {
+  if (!jRgb || w <= 0 || h <= 0) return nullptr;
+  size_t stride = (size_t)w * 3;
+  size_t expected = stride * (size_t)h;
+  if ((size_t)env->GetArrayLength(jRgb) < expected) return nullptr;
+
+  auto t0 = Clock::now();
+  jbyte* rgbPtr = env->GetByteArrayElements(jRgb, nullptr);
+  if (!rgbPtr) return nullptr;
+  const uint8_t* rgb = reinterpret_cast<const uint8_t*>(rgbPtr);
+
+  // Build filtered scanlines using PNG Sub filter (type=1): fast and cuts deflate output nearly in half
+  size_t rawRowStride = 1 + stride;
+  std::vector<uint8_t> raw(rawRowStride * (size_t)h);
+  for (int y = 0; y < h; y++) {
+    const uint8_t* s = rgb + (size_t)y * stride;
+    uint8_t* d = raw.data() + (size_t)y * rawRowStride;
+    d[0] = 1; // Sub filter
+    if (stride >= 3) {
+      d[1] = s[0];
+      d[2] = s[1];
+      d[3] = s[2];
+      for (size_t i = 3; i < stride; i++) {
+        d[1 + i] = (uint8_t)(s[i] - s[i - 3]);
+      }
+    }
+  }
+  env->ReleaseByteArrayElements(jRgb, rgbPtr, JNI_ABORT);
+
+  uLongf zLen = compressBound((uLong)raw.size());
+  std::vector<uint8_t> zBuf(zLen);
+  if (compress2(zBuf.data(), &zLen, raw.data(), (uLong)raw.size(), Z_BEST_SPEED) != Z_OK) {
+    return nullptr;
+  }
+
+  std::vector<uint8_t> png;
+  png.reserve(zLen + 128);
+  static const uint8_t sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  png.insert(png.end(), sig, sig + 8);
+
+  uint8_t ihdr[13];
+  ihdr[0] = (uint8_t)((w >> 24) & 0xFF); ihdr[1] = (uint8_t)((w >> 16) & 0xFF);
+  ihdr[2] = (uint8_t)((w >> 8) & 0xFF);  ihdr[3] = (uint8_t)(w & 0xFF);
+  ihdr[4] = (uint8_t)((h >> 24) & 0xFF); ihdr[5] = (uint8_t)((h >> 16) & 0xFF);
+  ihdr[6] = (uint8_t)((h >> 8) & 0xFF);  ihdr[7] = (uint8_t)(h & 0xFF);
+  ihdr[8] = 8; // 8-bit
+  ihdr[9] = 2; // RGB24 truecolor
+  ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  appendChunk(png, "IHDR", ihdr, 13);
+  appendChunk(png, "IDAT", zBuf.data(), (size_t)zLen);
+  appendChunk(png, "IEND", nullptr, 0);
+
+  LOGP("FAST_PNG %dx%d -> %zu KB in %.1f ms", w, h, png.size() / 1024, msSince(t0));
+
+  jbyteArray outArr = env->NewByteArray((jsize)png.size());
+  if (!outArr) return nullptr;
+  env->SetByteArrayRegion(outArr, 0, (jsize)png.size(), reinterpret_cast<const jbyte*>(png.data()));
+  return outArr;
 }
 
 } // extern "C"

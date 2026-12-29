@@ -35,9 +35,13 @@ final class LocalSrNative {
 
     static native void nativeSetPerf(boolean burst);
 
+    static native void nativeSetProfConfig(int cornerMode, int rpcPollUs);
+
     static native void nativeRelease();
 
     static native String nativeUpscaleRgb(
             byte[] srcRgb, int sw, int sh, float scale, boolean colorFix,
             byte[] outRgb, int[] statsOut, TileProgressCallback progressCb);
+
+    static native byte[] nativeEncodeRgbToPng(byte[] rgb, int w, int h);
 }
