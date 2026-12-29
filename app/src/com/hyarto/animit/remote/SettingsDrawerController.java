@@ -29,6 +29,7 @@ final class SettingsDrawerController {
         void onDataChanged();
         void onStatusRefreshNeeded();
         void onRetryFailedAutoSaves();
+        void onImportModelsRequested();
         boolean isRemoteWorkerRunning();
     }
 
@@ -47,7 +48,7 @@ final class SettingsDrawerController {
     private FrameLayout settingsLayer;
     private LinearLayout settingsSheet;
     private GradientBar cacheBar;
-    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, bgKeepAliveBtn;
+    private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, localModelTv, bgKeepAliveBtn;
     private TextView autoSaveInfoTv, autoSaveFailedListTv, retryFailedBtn, clearFailedBtn;
     private TextView[] hapticBtns;
     private boolean remotePrefEnabled = false;
@@ -277,6 +278,35 @@ final class SettingsDrawerController {
         body.addView(localSrRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        localModelTv = uiKit.tv("", 11f, UiKit.MUTED);
+        localModelTv.setPadding(uiKit.dp(2), uiKit.dp(6), uiKit.dp(2), uiKit.dp(4));
+        body.addView(localModelTv);
+
+        LinearLayout extModelRow = new LinearLayout(ctx);
+        extModelRow.setGravity(Gravity.CENTER_VERTICAL);
+        uiKit.addChip(extModelRow, uiKit.pill("📥 导入模型包", UiKit.SURFACE2, UiKit.OK_GREEN, () -> {
+            if (host != null) host.onImportModelsRequested();
+        }));
+        uiKit.addChip(extModelRow, uiKit.pill("🌐 下载页", UiKit.SURFACE2, UiKit.ACCENT2, () -> {
+            try {
+                ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(LocalSrEngine.MODEL_RELEASE_URL)));
+            } catch (Exception e) {
+                Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+            }
+        }));
+        extModelRow.addView(uiKit.pill("🗑 清理模型", UiKit.SURFACE2, 0xFFfca5a5, () -> {
+            if (app.localSr.isBusy()) {
+                Toast.makeText(ctx, "本地超分运行中，请稍后再清理", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            app.localSr.clearModelsAsync(() -> {
+                Toast.makeText(ctx, "已清理外置 SR 模型文件", Toast.LENGTH_SHORT).show();
+                updateAutoSaveUi();
+            });
+        }));
+        body.addView(extModelRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         autoSaveInfoTv = uiKit.tv("", 11.5f, UiKit.MUTED);
         autoSaveInfoTv.setPadding(uiKit.dp(2), uiKit.dp(5), uiKit.dp(2), uiKit.dp(2));
         body.addView(autoSaveInfoTv);
@@ -454,6 +484,10 @@ final class SettingsDrawerController {
             preferLocalBtn.setBackground(uiKit.ripple(
                     plOn ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
             preferLocalBtn.setTextColor(plOn ? Color.WHITE : UiKit.TEXT);
+        }
+        if (localModelTv != null && app != null && app.localSr != null) {
+            localModelTv.setText("外置模型: " + app.localSr.getModelStatusLine());
+            localModelTv.setTextColor(app.localSr.hasAllModels() ? UiKit.OK_GREEN : UiKit.WARN_ORANGE);
         }
         if (autoSaveInfoTv != null) {
             if (q > 0 && fc > 0) autoSaveInfoTv.setText("队列 " + q + " · 失败 " + fc);

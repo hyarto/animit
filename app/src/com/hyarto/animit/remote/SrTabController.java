@@ -1,6 +1,7 @@
 package com.hyarto.animit.remote;
 
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -29,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 final class SrTabController implements LocalSrEngine.StateListener {
     interface Host {
         void onPickImagesRequested();
+        void onImportModelsRequested();
     }
 
     private final Context ctx;
@@ -40,7 +42,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
     private final Host host;
 
     private LinearLayout root;
-    private TextView statusTitleTv, statusSubTv, unloadBtn;
+    private TextView statusTitleTv, statusSubTv, modelInfoTv, unloadBtn, importModelBtn;
     private TextView scaleChip, colorChip, autoSaveChip, engineChip;
     private TextView compareBtn, saveBtn, previewInfoTv, emptyPreviewTv;
     private ZoomImageView previewImg;
@@ -82,9 +84,9 @@ final class SrTabController implements LocalSrEngine.StateListener {
         topCard.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleCol = new LinearLayout(ctx);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        statusTitleTv = uiKit.tv("本地 NPU Mini-SR · 0.25B-K20-100k (实验)", 14f, UiKit.TEXT);
+        statusTitleTv = uiKit.tv("本地 NPU Mini-SR (外置模型)", 14f, UiKit.TEXT);
         statusTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        statusSubTv = uiKit.tv("PrunedFlux-Enc + 0.25B-K20(4B蒸) + PyramidTAE-Dec · 队列常驻不卸载", 11.5f, UiKit.MUTED);
+        statusSubTv = uiKit.tv("支持导入 .zip 模型包或单个 .bin 热替换 · 队列常驻不卸载", 11.5f, UiKit.MUTED);
         titleCol.addView(statusTitleTv);
         titleCol.addView(statusSubTv);
         topCard.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -101,11 +103,35 @@ final class SrTabController implements LocalSrEngine.StateListener {
         topCard.addView(unloadBtn);
         card.addView(topCard);
 
+        modelInfoTv = uiKit.tv("", 11f, UiKit.MUTED);
+        modelInfoTv.setPadding(0, uiKit.dp(6), 0, uiKit.dp(4));
+        card.addView(modelInfoTv);
+
+        LinearLayout modelRow = new LinearLayout(ctx);
+        modelRow.setGravity(Gravity.CENTER_VERTICAL);
+        importModelBtn = uiKit.pill("📥 导入模型 (.zip/.bin)", UiKit.SURFACE2, UiKit.OK_GREEN, () -> {
+            if (host != null) host.onImportModelsRequested();
+        });
+        TextView dlModelBtn = uiKit.pill("🌐 下载模型包", UiKit.SURFACE2, UiKit.ACCENT2, () -> {
+            try {
+                ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(LocalSrEngine.MODEL_RELEASE_URL)));
+            } catch (Exception e) {
+                Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+            }
+        });
+        uiKit.addChip(modelRow, importModelBtn);
+        modelRow.addView(dlModelBtn);
+        card.addView(modelRow);
+
         // Primary Pick CTA + options row
         LinearLayout ctaRow = new LinearLayout(ctx);
         ctaRow.setGravity(Gravity.CENTER_VERTICAL);
-        ctaRow.setPadding(0, uiKit.dp(10), 0, uiKit.dp(6));
+        ctaRow.setPadding(0, uiKit.dp(8), 0, uiKit.dp(6));
         TextView pickBtn = uiKit.pill("+ 选图加入超分队列（支持多选）", UiKit.ACCENT, Color.WHITE, () -> {
+            if (!preferServer && !engine.hasAllModels()) {
+                Toast.makeText(ctx, "请先点上方「📥 导入模型」导入 .zip 模型包（或切换优先 .18）", Toast.LENGTH_LONG).show();
+                return;
+            }
             if (host != null) host.onPickImagesRequested();
         });
         pickBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -253,6 +279,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
     void refresh() {
         if (root == null) return;
         boolean loaded = engine.isModelLoaded();
+        boolean ready = engine.hasAllModels();
         int pending = engine.getPendingCount();
         String prog = engine.getActiveProgress();
 
@@ -260,11 +287,22 @@ final class SrTabController implements LocalSrEngine.StateListener {
             statusTitleTv.setText("⚡ " + prog + (pending > 1 ? (" (余 " + pending + ")") : ""));
             statusTitleTv.setTextColor(UiKit.WARN_AMBER);
         } else if (loaded) {
-            statusTitleTv.setText("✓ 本地 NPU 已常驻 · 0.25B-K20-100k 就绪");
+            statusTitleTv.setText("✓ 本地 NPU 已常驻就绪");
             statusTitleTv.setTextColor(UiKit.OK_GREEN);
-        } else {
-            statusTitleTv.setText("本地 NPU Mini-SR · 0.25B-K20-100k (实验)");
+        } else if (ready) {
+            statusTitleTv.setText("本地 NPU Mini-SR · 模型已就绪");
             statusTitleTv.setTextColor(UiKit.TEXT);
+        } else {
+            statusTitleTv.setText("本地 NPU Mini-SR · 待导入模型包");
+            statusTitleTv.setTextColor(UiKit.WARN_ORANGE);
+        }
+
+        if (modelInfoTv != null) {
+            modelInfoTv.setText(engine.getModelStatusLine());
+            modelInfoTv.setTextColor(ready ? UiKit.OK_GREEN : UiKit.WARN_ORANGE);
+        }
+        if (importModelBtn != null) {
+            importModelBtn.setText(ready ? "📥 替换模型 (.zip/.bin)" : "📥 导入模型 (.zip/.bin)");
         }
 
         String sub = engine.getLastTimingSummary();
@@ -275,7 +313,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
             statusSubTv.setText("上次: " + sub);
             statusSubTv.setTextColor(UiKit.MUTED);
         } else {
-            statusSubTv.setText("PrunedFlux-Enc + 0.25B-K20(4B蒸) + PyramidTAE-Dec · 队列常驻不卸载");
+            statusSubTv.setText("外置 QNN HTP v75 模型 · 队列常驻不卸载");
             statusSubTv.setTextColor(UiKit.MUTED);
         }
 

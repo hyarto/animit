@@ -622,16 +622,18 @@ final class FeedStore {
         return new HashMap<>(pendingMarks);
     }
 
-    synchronized List<FeedItem> listFeed(boolean onlyMarked, boolean onlyKeepers, boolean shuffled, long shuffleSeed) {
+    synchronized List<FeedItem> listFeed(boolean onlyMarked, boolean onlyKeepers, FeedFilter filter, boolean shuffled, long shuffleSeed) {
         ArrayList<FeedItem> out = new ArrayList<>();
+        boolean hasFilter = (filter != null && filter.isActive());
         for (FeedItem it : allItems) {
             if (onlyMarked) {
-                if (it.marked && (hasLocalFile(it) || it.hasHfArchive())) out.add(it);
+                if (!it.marked || (!hasLocalFile(it) && !it.hasHfArchive())) continue;
             } else {
                 if (!hasLocalFile(it) || seenIds.contains(it.id)) continue;
                 if (onlyKeepers && !it.isKeeper()) continue;
-                out.add(it);
             }
+            if (hasFilter && !filter.matches(it)) continue;
+            out.add(it);
         }
         if (onlyMarked) {
             Collections.sort(out, (a, b) -> Long.compare(b.seq, a.seq));
@@ -644,11 +646,29 @@ final class FeedStore {
         return out;
     }
 
-    synchronized List<FeedItem> listNewUnseenTail(Set<String> alreadyDisplayedIds, boolean onlyKeepers) {
+    synchronized int countFeedMatches(boolean onlyMarked, boolean onlyKeepers, FeedFilter filter) {
+        int count = 0;
+        boolean hasFilter = (filter != null && filter.isActive());
+        for (FeedItem it : allItems) {
+            if (onlyMarked) {
+                if (!it.marked || (!hasLocalFile(it) && !it.hasHfArchive())) continue;
+            } else {
+                if (!hasLocalFile(it) || seenIds.contains(it.id)) continue;
+                if (onlyKeepers && !it.isKeeper()) continue;
+            }
+            if (hasFilter && !filter.matches(it)) continue;
+            count++;
+        }
+        return count;
+    }
+
+    synchronized List<FeedItem> listNewUnseenTail(Set<String> alreadyDisplayedIds, boolean onlyKeepers, FeedFilter filter) {
         ArrayList<FeedItem> out = new ArrayList<>();
+        boolean hasFilter = (filter != null && filter.isActive());
         for (FeedItem it : allItems) {
             if (hasLocalFile(it) && !seenIds.contains(it.id)
                     && (!onlyKeepers || it.isKeeper())
+                    && (!hasFilter || filter.matches(it))
                     && (alreadyDisplayedIds == null || !alreadyDisplayedIds.contains(it.id))) {
                 out.add(it);
             }

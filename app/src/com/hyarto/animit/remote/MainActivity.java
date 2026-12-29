@@ -42,6 +42,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity implements AnimitApp.UiListener {
     private static final int REQ_POST_NOTIFICATIONS = 101;
     private static final int REQ_PICK_SR_IMAGES = 202;
+    private static final int REQ_IMPORT_SR_MODELS = 203;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decodePool = Executors.newFixedThreadPool(4);
@@ -56,6 +57,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private UiKit uiKit;
     private ViewerController viewer;
     private SettingsDrawerController settings;
+    private FilterSheetController filterSheet;
     private SrTabController srTab;
     private FeedAdapter adapter;
 
@@ -66,17 +68,18 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private boolean onlyMarked = false;
     private boolean srTabMode = false;
     private boolean onlyKeepers = false;
+    private FeedFilter activeFilter = FeedFilter.NONE;
     private boolean shuffled = false;
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
 
-    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, lastSrTabOn = false, chipStyleInit = false;
+    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, lastSrTabOn = false, lastFilterOn = false, chipStyleInit = false;
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
 
     private FrameLayout feedWrap;
     private ListView list;
-    private TextView statusTv, modeChip, srTabChip, keeperChip, orderChip, layoutBtn;
+    private TextView statusTv, modeChip, srTabChip, filterChip, clearFilterChip, keeperChip, orderChip, layoutBtn;
     private TextView clearSeenChip, exportMarkedChip, retrySaveChip, emptyHint;
     private PulseDot statusDot;
     private ScaleGestureDetector pinch;
@@ -101,6 +104,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         cols = prefs.getCols();
         shuffled = prefs.isShuffled();
         onlyKeepers = prefs.isOnlyKeepers();
+        activeFilter = prefs.getFeedFilter();
 
         haptics = new Haptics(this);
         haptics.setLevel(prefs.getHapticLevel());
@@ -151,22 +155,43 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         }
     }
 
+    private void launchModelImporter() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            startActivityForResult(Intent.createChooser(intent, "选择 SR 模型包 (.zip) 或 .bin 文件"), REQ_IMPORT_SR_MODELS);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_SR_IMAGES && resultCode == RESULT_OK && data != null) {
-            ArrayList<Uri> picked = new ArrayList<>();
-            ClipData clip = data.getClipData();
-            if (clip != null) {
-                for (int i = 0; i < clip.getItemCount(); i++) {
-                    Uri u = clip.getItemAt(i).getUri();
-                    if (u != null) picked.add(u);
-                }
-            } else if (data.getData() != null) {
-                picked.add(data.getData());
+        if (resultCode != RESULT_OK || data == null) return;
+        ArrayList<Uri> picked = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) picked.add(u);
             }
-            if (!picked.isEmpty() && srTab != null) {
-                srTab.onImagesPicked(picked);
-            }
+        } else if (data.getData() != null) {
+            picked.add(data.getData());
+        }
+        if (picked.isEmpty()) return;
+
+        if (requestCode == REQ_PICK_SR_IMAGES && srTab != null) {
+            srTab.onImagesPicked(picked);
+        } else if (requestCode == REQ_IMPORT_SR_MODELS) {
+            Toast.makeText(this, "正在后台导入本地 SR 模型…", Toast.LENGTH_SHORT).show();
+            app.localSr.importFromUrisAsync(picked, (ok, msg) -> {
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                if (srTab != null) srTab.refresh();
+                if (settings != null) settings.refreshUi();
+                updateStatusLine();
+            });
         }
     }
 
@@ -211,6 +236,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             viewer.close(false);
             return;
         }
+        if (filterSheet != null && filterSheet.isVisible()) {
+            filterSheet.close();
+            return;
+        }
         if (settings != null && settings.isVisible()) {
             settings.close();
             return;
@@ -225,7 +254,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewer != null && viewer.isVisible()) {
             if (viewer.handleDispatchTouch(ev)) return true;
-        } else if (!srTabMode && (settings == null || !settings.isVisible())) {
+        } else if (!srTabMode
+                && (settings == null || !settings.isVisible())
+                && (filterSheet == null || !filterSheet.isVisible())) {
             pinch.onTouchEvent(ev);
         }
         return super.dispatchTouchEvent(ev);
@@ -303,7 +334,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         bodyStack.addView(feedWrap, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        srTab = new SrTabController(this, app, uiKit, app.localSr, decodePool, ui, this::launchSrImagePicker);
+        srTab = new SrTabController(this, app, uiKit, app.localSr, decodePool, ui, new SrTabController.Host() {
+            @Override public void onPickImagesRequested() { launchSrImagePicker(); }
+            @Override public void onImportModelsRequested() { launchModelImporter(); }
+        });
         bodyStack.addView(srTab.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -341,9 +375,27 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
                         updateStatusLine();
                     }
                     @Override public void onRetryFailedAutoSaves() { retryFailedAutoSaves(); }
+                    @Override public void onImportModelsRequested() { launchModelImporter(); }
                     @Override public boolean isRemoteWorkerRunning() { return app.remoteWorkerRunning; }
                 });
         rootFrame.addView(settings.buildView(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        filterSheet = new FilterSheetController(this, uiKit, new FilterSheetController.Host() {
+            @Override public FeedFilter getCurrentFilter() { return activeFilter; }
+            @Override public int countMatches(FeedFilter candidate) {
+                return store.countFeedMatches(onlyMarked, onlyKeepers, candidate);
+            }
+            @Override public void onApplyFilter(FeedFilter filter) {
+                activeFilter = filter != null ? filter : FeedFilter.NONE;
+                prefs.setFeedFilter(activeFilter);
+                rebuildDisplay();
+                list.setSelection(0);
+                animateListSwap();
+                updateStatusLine();
+            }
+        });
+        rootFrame.addView(filterSheet.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(rootFrame);
@@ -402,6 +454,17 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             animateListSwap();
         });
         srTabChip = uiKit.pill("✦ 实验 SR", UiKit.SURFACE2, UiKit.TEXT, () -> setSrTabMode(!srTabMode));
+        filterChip = uiKit.pill("🔍 筛选", UiKit.SURFACE2, UiKit.TEXT, () -> {
+            if (filterSheet != null) filterSheet.open();
+        });
+        clearFilterChip = uiKit.pill("✕ 清筛选", 0xFF7c2d12, 0xFFfde68a, () -> {
+            activeFilter = FeedFilter.NONE;
+            prefs.setFeedFilter(activeFilter);
+            rebuildDisplay();
+            list.setSelection(0);
+            animateListSwap();
+            updateStatusLine();
+        });
         keeperChip = uiKit.pill("★ 精选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             onlyKeepers = !onlyKeepers;
             prefs.setOnlyKeepers(onlyKeepers);
@@ -430,6 +493,8 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
 
         uiKit.addChip(chips, modeChip);
         uiKit.addChip(chips, srTabChip);
+        uiKit.addChip(chips, filterChip);
+        uiKit.addChip(chips, clearFilterChip);
         uiKit.addChip(chips, keeperChip);
         uiKit.addChip(chips, orderChip);
         uiKit.addChip(chips, layoutBtn);
@@ -515,12 +580,14 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     }
 
     private void rebuildDisplay() {
-        displayItems = store.listFeed(onlyMarked, onlyKeepers, shuffled, shuffleSeed);
+        displayItems = store.listFeed(onlyMarked, onlyKeepers, activeFilter, shuffled, shuffleSeed);
         displayedIds.clear();
         for (FeedItem it : displayItems) displayedIds.add(it.id);
         emptyHint.setVisibility(displayItems.isEmpty() ? View.VISIBLE : View.GONE);
         if (displayItems.isEmpty()) {
-            if (onlyMarked) {
+            if (activeFilter.isActive()) {
+                emptyHint.setText("当前筛选条件（" + activeFilter.describeShort() + "）下暂无匹配图片\n可点击上方「✕ 清筛选」或调整筛选条件。");
+            } else if (onlyMarked) {
                 emptyHint.setText("No marked favorites yet.\nLong-press any image or press ♥ Mark in the viewer.");
             } else if (onlyKeepers) {
                 emptyHint.setText("暂无未看精选图（★ 精选已开启）\n可关闭 ★ 精选查看全部，或等待新图打分。");
@@ -556,6 +623,20 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         if (srTabChip != null) {
             int p = app.localSr != null ? app.localSr.getPendingCount() : 0;
             srTabChip.setText(p > 0 ? ("✦ 实验 SR (" + p + ")") : "✦ 实验 SR");
+        }
+        boolean filtOn = activeFilter != null && activeFilter.isActive();
+        if (filterChip != null) {
+            filterChip.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
+            filterChip.setText(filtOn ? ("🔍 " + activeFilter.describeShort()) : "🔍 筛选");
+            if (!chipStyleInit || lastFilterOn != filtOn) {
+                filterChip.setBackground(uiKit.ripple(
+                        filtOn ? uiKit.rounded(0xFF0284c7, 20) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+                filterChip.setTextColor(filtOn ? Color.WHITE : UiKit.TEXT);
+                lastFilterOn = filtOn;
+            }
+        }
+        if (clearFilterChip != null) {
+            clearFilterChip.setVisibility((!srTabMode && filtOn) ? View.VISIBLE : View.GONE);
         }
         if (keeperChip != null) {
             keeperChip.setVisibility((srTabMode || onlyMarked) ? View.GONE : View.VISIBLE);
@@ -644,10 +725,11 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         }
         final HashSet<String> snapDisplayed = new HashSet<>(displayedIds);
         final boolean keepFilter = onlyKeepers;
+        final FeedFilter snapFilter = activeFilter;
         decodePool.execute(() -> {
-            final List<FeedItem> incoming = store.listNewUnseenTail(snapDisplayed, keepFilter);
+            final List<FeedItem> incoming = store.listNewUnseenTail(snapDisplayed, keepFilter, snapFilter);
             ui.post(() -> {
-                if (onlyMarked || keepFilter != onlyKeepers) return;
+                if (onlyMarked || keepFilter != onlyKeepers || snapFilter != activeFilter) return;
                 if (!incoming.isEmpty()) {
                     if (scrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
                         pendingDataRefresh = true;

@@ -100,4 +100,21 @@ final class AppPrefs {
     void setPreferLocalSr(boolean v) {
         sp.edit().putBoolean("prefer_local_sr", v).apply();
     }
+
+    FeedFilter getFeedFilter() {
+        return new FeedFilter(
+                sp.getInt("filter_sr_mode", FeedFilter.SR_ALL),
+                sp.getInt("filter_res_mode", FeedFilter.RES_ALL),
+                sp.getString("filter_keyword", "")
+        );
+    }
+
+    void setFeedFilter(FeedFilter f) {
+        FeedFilter safe = f != null ? f : FeedFilter.NONE;
+        sp.edit()
+                .putInt("filter_sr_mode", safe.srMode)
+                .putInt("filter_res_mode", safe.resMode)
+                .putString("filter_keyword", safe.keyword)
+                .apply();
+    }
 }
