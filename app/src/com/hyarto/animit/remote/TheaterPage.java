@@ -51,6 +51,8 @@ final class TheaterPage extends Page implements StoryStore.Listener {
     private String selectedPresetId = "lyra_philosophy";
     private int selectedPanels = 5;
     private int activeFilter = FILTER_ALL;
+    private String activeSection = "all";
+    private String sectionSig = null;
     private boolean composerExpanded = false;
     private boolean creating = false;
     private String shelfSig = null;   // what the hero + grid currently show
@@ -61,6 +63,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
     private ImageView composeToggleBtn;
     private final TextView[] filterPills = new TextView[4];
     private TextView sortPill;
+    private LinearLayout sectionRow;
     private LinearLayout composerCard;
     private LinearLayout presetRow;
     private EditText themeInput;
@@ -202,8 +205,20 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         fScroll.addView(filterRow);
         LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fsLp.bottomMargin = uiKit.dp(14);
+        fsLp.bottomMargin = uiKit.dp(8);
         col.addView(fScroll, fsLp);
+
+        // Partition / section filter pills row (海德格尔 / 趣味课堂 / 思辨课 / 哲学专题 / 情景剧场)
+        HorizontalScrollView secScroll = new HorizontalScrollView(act);
+        secScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(secScroll);
+        sectionRow = new LinearLayout(act);
+        sectionRow.setOrientation(LinearLayout.HORIZONTAL);
+        secScroll.addView(sectionRow);
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secLp.bottomMargin = uiKit.dp(14);
+        col.addView(secScroll, secLp);
 
         // Collapsible manual composer drawer
         composerCard = buildComposerCard();
@@ -297,6 +312,43 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         composerCard.setVisibility(open ? View.VISIBLE : View.GONE);
         composeToggleBtn.setImageDrawable(new Icons(open ? Icons.CLOSE : Icons.PLUS, UiKit.TEXT,
                 act.getResources().getDisplayMetrics().density));
+    }
+
+    private void rebuildSectionPillsIfNeeded(List<StoryStore.EpisodeData> all) {
+        if (sectionRow == null) return;
+        Map<String, Integer> counts = new HashMap<>();
+        for (StoryStore.EpisodeData ep : all) {
+            String sec = StoryStore.sectionOf(ep);
+            Integer c = counts.get(sec);
+            counts.put(sec, c == null ? 1 : (c + 1));
+        }
+        if (!"all".equals(activeSection) && !counts.containsKey(activeSection)) {
+            activeSection = "all";
+        }
+        StringBuilder sb = new StringBuilder(activeSection).append(':').append(all.size());
+        for (String sec : StoryStore.SECTION_ORDER) {
+            Integer c = counts.get(sec);
+            if (c != null) sb.append(',').append(sec).append('=').append(c);
+        }
+        String sig = sb.toString();
+        if (sig.equals(sectionSig)) return;
+        sectionSig = sig;
+        sectionRow.removeAllViews();
+        for (String sec : StoryStore.SECTION_ORDER) {
+            int cnt = "all".equals(sec) ? all.size() : (counts.containsKey(sec) ? counts.get(sec) : 0);
+            if (!"all".equals(sec) && cnt == 0) continue;
+            final String key = sec;
+            String lbl = "all".equals(sec) ? "全部分区" : (StoryStore.sectionLabel(sec) + " (" + cnt + ")");
+            boolean on = key.equals(activeSection);
+            TextView chip = uiKit.pill(lbl, UiKit.SURFACE2, UiKit.TEXT, () -> {
+                if (key.equals(activeSection)) return;
+                activeSection = key;
+                renderAll();
+            });
+            chip.setTextSize(11.5f);
+            uiKit.chipState(chip, on);
+            uiKit.addChip(sectionRow, chip);
+        }
     }
 
     private void rebuildPresetChips() {
@@ -405,9 +457,13 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             uiKit.chipState(sortPill, asc);
         }
 
-        // Build filtered list
+        // Rebuild section partition pills only when counts or selection changed
+        rebuildSectionPillsIfNeeded(all);
+
+        // Build filtered list (combined section + status filter)
         List<StoryStore.EpisodeData> filtered = new ArrayList<>();
         for (StoryStore.EpisodeData ep : all) {
+            if (!"all".equals(activeSection) && !activeSection.equals(StoryStore.sectionOf(ep))) continue;
             switch (activeFilter) {
                 case FILTER_UNWATCHED:
                     if (!storyStore.isWatched(ep.id)) filtered.add(ep);
@@ -425,7 +481,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         }
 
         // Store callbacks arrive often (downloads, polling); only rebuild when something visible changed.
-        String viewKey = activeFilter + "/" + storyStore.isSortOldestFirst();
+        String viewKey = activeFilter + "/" + activeSection + "/" + storyStore.isSortOldestFirst();
         StringBuilder sig = new StringBuilder(viewKey).append(act.getResources().getDisplayMetrics().widthPixels);
         for (StoryStore.EpisodeData ep : filtered) {
             sig.append('|').append(ep.id).append(ep.status).append(ep.title).append(ep.summary)
@@ -495,8 +551,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             return;
         }
         gridSectionTitle.setVisibility(View.VISIBLE);
-        gridSectionTitle.setText(activeFilter == FILTER_STARRED ? "我的珍藏（永久保留本地）"
-                : (activeFilter == FILTER_UNWATCHED ? "待看队列" : "剧场书架"));
+        String baseSecTitle = "all".equals(activeSection)
+                ? (activeFilter == FILTER_STARRED ? "我的珍藏（永久保留本地）"
+                        : (activeFilter == FILTER_UNWATCHED ? "待看队列" : "剧场书架"))
+                : (StoryStore.sectionLabel(activeSection) + " · " + filtered.size() + " 集");
+        gridSectionTitle.setText(baseSecTitle);
 
         int screenW = act.getResources().getDisplayMetrics().widthPixels;
         int gap = uiKit.dp(11);

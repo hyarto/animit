@@ -912,6 +912,27 @@ final class StoryStore {
         return bos.toByteArray();
     }
 
+    static final String[] SECTION_ORDER = new String[]{"all", "heidegger", "fun", "debate", "special", "story"};
+
+    static String sectionOf(EpisodeData ep) {
+        if (ep == null) return "special";
+        String t = ep.title != null ? ep.title : "";
+        if (t.contains("海德格尔")) return "heidegger";
+        if (t.contains("趣味课堂") || "lyra_curiosity".equals(ep.preset)) return "fun";
+        if (t.contains("思辨课")) return "debate";
+        if ("story".equals(ep.kind)) return "story";
+        return "special";
+    }
+
+    static String sectionLabel(String sec) {
+        if ("heidegger".equals(sec)) return "海德格尔";
+        if ("fun".equals(sec)) return "趣味课堂";
+        if ("debate".equals(sec)) return "思辨课";
+        if ("special".equals(sec)) return "哲学专题";
+        if ("story".equals(sec)) return "情景剧场";
+        return "全部分区";
+    }
+
     static EpisodeData parseEpisode(JSONObject o) {
         EpisodeData ep = new EpisodeData();
         if (o == null) return ep;
