@@ -8,6 +8,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.text.SpannableString;
+import android.text.style.ImageSpan;
 import android.os.Handler;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -58,6 +60,7 @@ final class ViewerController {
     private ZoomImageView viewerImg;
     private TextView viewerCap, viewerMeta, viewerLike, viewerHf, viewerQuality;
 
+    private Icons likeIcon;
     private volatile FeedItem viewerItem;
     private View viewerSourceCell;
     private int viewerIndex = -1;
@@ -167,7 +170,7 @@ final class ViewerController {
         viewerBottomArea.addView(viewerHf, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        viewerLike = uiKit.tv("♡  Mark", 16f, Color.WHITE);
+        viewerLike = uiKit.tv("Mark", 16f, UiKit.TEXT);
         viewerLike.setTypeface(Typeface.DEFAULT_BOLD);
         viewerLike.setGravity(Gravity.CENTER);
         viewerLike.setPadding(uiKit.dp(20), uiKit.dp(14), uiKit.dp(20), uiKit.dp(14));
@@ -207,16 +210,8 @@ final class ViewerController {
         FeedItem cur = viewerItem;
         if (cur != null && cur.id.equals(itemId)) {
             styleLike(marked);
-            viewerLike.animate().cancel();
-            viewerLike.setScaleX(0.95f);
-            viewerLike.setScaleY(0.95f);
-            viewerLike.animate().scaleX(1f).scaleY(1f).setDuration(140)
-                    .setInterpolator(UiKit.SPRING_POP).start();
+            if (marked && likeIcon != null) likeIcon.pop(viewerLike);
         }
-    }
-
-    void burstHeart() {
-        uiKit.heartBurst(viewerLayer, 96);
     }
 
     /** Intercepts viewer gestures when open; returns true if event consumed. */
@@ -460,10 +455,21 @@ final class ViewerController {
     }
 
     private void styleLike(boolean marked) {
-        viewerLike.setText(marked ? "♥  Marked" : "♡  Mark");
-        Drawable bg = marked ? uiKit.gradient(26, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 26);
-        viewerLike.setBackground(uiKit.ripple(bg, 26));
-        viewerLike.setTextColor(Color.WHITE);
+        viewerLike.setText(marked ? "Marked" : "Mark");
+        uiKit.chipState(viewerLike, marked); // same selected look as every chip
+        if (likeIcon == null) {
+            likeIcon = new Icons(Icons.HEART, UiKit.TEXT, ctx.getResources().getDisplayMetrics().density);
+            likeIcon.setBounds(0, 0, uiKit.dp(20), uiKit.dp(20));
+        }
+        likeIcon.set(marked ? UiKit.ACCENT : UiKit.TEXT, marked);
+        // icon sits next to the centred label
+        viewerLikeLabel();
+    }
+
+    private void viewerLikeLabel() {
+        SpannableString s = new SpannableString("   " + viewerLike.getText());
+        s.setSpan(new ImageSpan(likeIcon, ImageSpan.ALIGN_CENTER), 0, 1, 0);
+        viewerLike.setText(s);
     }
 
     private Bitmap extractThumbBitmap(FeedItem it, View srcCell) {

@@ -16,6 +16,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -31,15 +32,6 @@ import java.util.List;
  * and automatically syncs pending wishes to Box .16 when LAN reconnects.
  */
 public final class WishlistActivity extends Activity implements WishlistStore.Listener {
-    private static final int BG_DEEP = UiKit.BG;
-    private static final int CARD_GLASS = 0xFF13131d;
-    private static final int CARD_GLASS2 = 0xFF1b1b29;
-    private static final int BORDER_SUBTLE = 0x24FFFFFF;
-    private static final int BORDER_GOLD = 0x55F6C177;
-    private static final int GOLD = 0xFFF6C177;
-    private static final int GOLD_DEEP = 0xFFD97706;
-    private static final int GREEN_OK = 0xFF4ADE80;
-    private static final int LAVENDER = 0xFFC4B5FD;
 
     private static final String STATUS_QUEUED = "queued";
     private static final String STATUS_DONE = "done";
@@ -80,8 +72,8 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         haptics.setLevel(app.prefs.getHapticLevel());
         uiKit = new UiKit(this, haptics);
 
-        getWindow().setStatusBarColor(BG_DEEP);
-        getWindow().setNavigationBarColor(BG_DEEP);
+        getWindow().setStatusBarColor(UiKit.BG);
+        getWindow().setNavigationBarColor(UiKit.BG);
 
         setContentView(buildUi());
         snap = wishlistStore.getSnapshot();
@@ -108,7 +100,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
     private View buildUi() {
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG_DEEP);
+        sv.setBackgroundColor(UiKit.BG);
         sv.setFillViewport(true);
 
         LinearLayout col = new LinearLayout(this);
@@ -120,18 +112,14 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(0, uiKit.dp(4), 0, uiKit.dp(14));
 
-        TextView backBtn = glassBtn("‹", CARD_GLASS2, UiKit.TEXT, this::finish);
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ImageView backBtn = uiKit.iconButton(Icons.BACK, "返回", this::finish);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
         bLp.rightMargin = uiKit.dp(10);
         topBar.addView(backBtn, bLp);
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        TextView titleTv = uiKit.tv("✨ 莱拉许愿池", 20f, Color.WHITE);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setSingleLine(true);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        TextView titleTv = uiKit.title("莱拉许愿池");
         subTitleTv = uiKit.tv("正在同步愿望清单…", 11.5f, UiKit.MUTED);
         subTitleTv.setSingleLine(true);
         subTitleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -139,13 +127,14 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         titleBox.addView(subTitleTv);
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView newSeriesBtn = glassBtn("＋ 系列", CARD_GLASS2, UiKit.TEXT, this::showNewSeriesDialog);
+        TextView newSeriesBtn = uiKit.pill("系列", UiKit.SURFACE2, UiKit.TEXT, this::showNewSeriesDialog);
+        uiKit.icon(newSeriesBtn, Icons.PLUS, UiKit.TEXT);
         LinearLayout.LayoutParams nsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nsLp.rightMargin = uiKit.dp(6);
+        nsLp.rightMargin = uiKit.dp(8);
         topBar.addView(newSeriesBtn, nsLp);
 
-        topBar.addView(glassBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> {
+        topBar.addView(uiKit.iconButton(Icons.REFRESH, "刷新", () -> {
             wishlistStore.syncAsync(true);
             Toast.makeText(this, "正在同步许愿池…", Toast.LENGTH_SHORT).show();
         }));
@@ -173,15 +162,14 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         // Status Filter Pills Row
         LinearLayout stRow = new LinearLayout(this);
         stRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] stLabels = new String[]{"⬜ 待拍", "✅ 已拍", "全部"};
+        String[] stLabels = new String[]{"待拍", "已拍", "全部"};
         String[] stKeys = new String[]{STATUS_QUEUED, STATUS_DONE, STATUS_ALL};
         for (int i = 0; i < 3; i++) {
             final String key = stKeys[i];
-            TextView pill = uiKit.pill(stLabels[i], CARD_GLASS2, UiKit.TEXT, () -> {
+            TextView pill = uiKit.pill(stLabels[i], UiKit.SURFACE2, UiKit.TEXT, () -> {
                 filterStatus = key;
                 renderList();
             });
-            pill.setTextSize(12f);
             statusPills[i] = pill;
             uiKit.addChip(stRow, pill);
         }
@@ -208,10 +196,10 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private LinearLayout buildComposerCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(glassBox(CARD_GLASS, BORDER_GOLD, 18));
+        card.setBackground(uiKit.rounded(UiKit.SURFACE, UiKit.CARD_RADIUS));
         card.setPadding(uiKit.dp(14), uiKit.dp(13), uiKit.dp(14), uiKit.dp(13));
 
-        TextView head = uiKit.tv("🌠 丢一个想看的选题给莱拉（支持离线许愿）", 13f, GOLD);
+        TextView head = uiKit.tv("丢一个想看的选题给莱拉（支持离线许愿）", 13f, UiKit.TEXT);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
         card.addView(head);
@@ -226,12 +214,12 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
         titleInput = new EditText(this);
         titleInput.setHint("标题 / 选题（如：拉康的镜像阶段 / 为什么猫总能四脚落地）");
-        titleInput.setHintTextColor(0xFF6e6e85);
+        titleInput.setHintTextColor(UiKit.MUTED);
         titleInput.setTextColor(Color.WHITE);
         titleInput.setTextSize(13.5f);
         titleInput.setInputType(InputType.TYPE_CLASS_TEXT);
         titleInput.setSingleLine(true);
-        titleInput.setBackground(glassBox(CARD_GLASS2, BORDER_SUBTLE, 12));
+        titleInput.setBackground(glassBox(UiKit.SURFACE2, UiKit.HAIRLINE, 12));
         titleInput.setPadding(uiKit.dp(12), uiKit.dp(9), uiKit.dp(12), uiKit.dp(9));
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -240,12 +228,12 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
         angleInput = new EditText(this);
         angleInput.setHint("想聊的切入角度、原词或穿搭氛围（可选）");
-        angleInput.setHintTextColor(0xFF6e6e85);
+        angleInput.setHintTextColor(UiKit.MUTED);
         angleInput.setTextColor(UiKit.TEXT);
         angleInput.setTextSize(12.5f);
         angleInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         angleInput.setMaxLines(3);
-        angleInput.setBackground(glassBox(CARD_GLASS2, BORDER_SUBTLE, 12));
+        angleInput.setBackground(glassBox(UiKit.SURFACE2, UiKit.HAIRLINE, 12));
         angleInput.setPadding(uiKit.dp(12), uiKit.dp(8), uiKit.dp(12), uiKit.dp(8));
         LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -258,15 +246,14 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.topMargin = uiKit.dp(10);
 
-        priorityChip = glassBtn("🔥 插队优先", CARD_GLASS2, UiKit.TEXT, () -> {
+        priorityChip = uiKit.pill("插队优先", UiKit.SURFACE2, UiKit.TEXT, () -> {
             urgentPriority = !urgentPriority;
             refreshPriorityChip();
         });
         bottomRow.addView(priorityChip);
         bottomRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
 
-        submitBtn = uiKit.pill("✨ 投入许愿池", UiKit.ACCENT, Color.WHITE, this::submitWish);
-        submitBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        submitBtn = uiKit.primary("投入许愿池", this::submitWish);
         bottomRow.addView(submitBtn);
         card.addView(bottomRow, bLp);
 
@@ -276,7 +263,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
     private void refreshPriorityChip() {
         if (priorityChip == null) return;
-        priorityChip.setText(urgentPriority ? "🔥 插队优先" : "📌 常规排期");
+        priorityChip.setText(urgentPriority ? "插队优先" : "常规排期");
         uiKit.chipState(priorityChip, urgentPriority);
     }
 
@@ -285,7 +272,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         String angle = angleInput.getText() != null ? angleInput.getText().toString().trim() : "";
         if (title.isEmpty()) {
             haptics.tick(titleInput);
-            Toast.makeText(this, "先写一个想看的标题或选题呀 ✨", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "先写一个想看的标题或选题呀", Toast.LENGTH_SHORT).show();
             titleInput.requestFocus();
             return;
         }
@@ -336,7 +323,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private void renderAll() {
         if (snap == null) return;
         if (snap.pendingOutboxCount > 0) {
-            subTitleTv.setText("☁ 离线待同步 " + snap.pendingOutboxCount + " 条 · 共 "
+            subTitleTv.setText("离线待同步 " + snap.pendingOutboxCount + " 条 · 共 "
                     + snap.total + " 愿望 (待拍 " + snap.queued + ")");
             subTitleTv.setTextColor(UiKit.WARN_AMBER);
         } else if (snap.offline) {
@@ -355,13 +342,12 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         targetSeriesRow.removeAllViews();
         for (WishlistStore.SeriesMeta sm : snap.series) {
             boolean sel = sm.id.equals(targetSeriesId);
-            String lbl = sm.id.equals("salon_inbox") ? "📥 自由愿望箱" : ("📚 " + shortTitle(sm.title));
-            if (sm.pendingLocal) lbl = lbl + " ☁";
-            TextView chip = uiKit.pill(lbl, CARD_GLASS2, UiKit.TEXT, () -> {
+            String lbl = sm.id.equals("salon_inbox") ? "自由愿望箱" : shortTitle(sm.title);
+            if (sm.pendingLocal) lbl = lbl + " · 待同步";
+            TextView chip = uiKit.pill(lbl, UiKit.SURFACE2, UiKit.TEXT, () -> {
                 targetSeriesId = sm.id;
                 rebuildTargetSeriesRow();
             });
-            chip.setTextSize(11.5f);
             uiKit.chipState(chip, sel);
             uiKit.addChip(targetSeriesRow, chip);
         }
@@ -370,24 +356,22 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private void rebuildFilterSeriesRow() {
         filterSeriesRow.removeAllViews();
         boolean allSel = filterSeriesId.isEmpty();
-        TextView allChip = uiKit.pill("全部 (" + snap.total + ")", CARD_GLASS2, UiKit.TEXT, () -> {
+        TextView allChip = uiKit.pill("全部 (" + snap.total + ")", UiKit.SURFACE2, UiKit.TEXT, () -> {
                     filterSeriesId = "";
                     rebuildFilterSeriesRow();
                     renderList();
                 });
-        allChip.setTextSize(12f);
         uiKit.chipState(allChip, allSel);
         uiKit.addChip(filterSeriesRow, allChip);
 
         for (WishlistStore.SeriesMeta sm : snap.series) {
             boolean sel = sm.id.equals(filterSeriesId);
             String lbl = shortTitle(sm.title) + " (" + sm.done + "/" + sm.total + ")";
-            TextView chip = uiKit.pill(lbl, CARD_GLASS2, UiKit.TEXT, () -> {
+            TextView chip = uiKit.pill(lbl, UiKit.SURFACE2, UiKit.TEXT, () -> {
                         filterSeriesId = sm.id;
                         rebuildFilterSeriesRow();
                         renderList();
                     });
-            chip.setTextSize(12f);
             uiKit.chipState(chip, sel);
             uiKit.addChip(filterSeriesRow, chip);
         }
@@ -419,7 +403,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
             emptyTv.setVisibility(View.VISIBLE);
             emptyTv.setText(STATUS_DONE.equals(filterStatus)
                     ? "这一栏还没有已拍成的剧集"
-                    : "这个愿望箱还是空的——在上面丢个选题给莱拉吧（离线也能加哦）✨");
+                    : "这个愿望箱还是空的——在上面丢个选题给莱拉吧（离线也能加哦）");
             return;
         }
         emptyTv.setVisibility(View.GONE);
@@ -428,7 +412,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         for (WishlistStore.WishItem w : shown) {
             String sec = !TextUtils.isEmpty(w.seasonTitle) ? w.seasonTitle : seriesTitleOf(w.seriesId);
             if (!sec.equals(lastSeason)) {
-                TextView secTv = uiKit.tv(sec, 12f, GOLD);
+                TextView secTv = uiKit.tv(sec, 12f, UiKit.MUTED);
                 secTv.setTypeface(Typeface.DEFAULT_BOLD);
                 secTv.setPadding(uiKit.dp(3), lastSeason == null ? uiKit.dp(2) : uiKit.dp(12), uiKit.dp(3), uiKit.dp(7));
                 listContainer.addView(secTv);
@@ -442,8 +426,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         boolean isDone = STATUS_DONE.equals(w.status);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        int borderCol = w.pendingSync ? BORDER_GOLD : (isDone ? 0x384ADE80 : BORDER_SUBTLE);
-        card.setBackground(uiKit.ripple(glassBox(CARD_GLASS, borderCol, 16), 16));
+        card.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE, UiKit.CARD_RADIUS), UiKit.CARD_RADIUS));
         card.setPadding(uiKit.dp(13), uiKit.dp(11), uiKit.dp(13), uiKit.dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -454,14 +437,14 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         LinearLayout headRow = new LinearLayout(this);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView idBadge = smallBadge(w.id, 0xFF1f2033, LAVENDER);
+        TextView idBadge = smallBadge(w.id, UiKit.SURFACE2, UiKit.MUTED);
         LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         idLp.rightMargin = uiKit.dp(6);
         headRow.addView(idBadge, idLp);
 
         if (w.pendingSync) {
-            TextView pBadge = smallBadge("☁ 待同步", 0xFF2b2240, LAVENDER);
+            TextView pBadge = smallBadge("待同步", UiKit.SURFACE2, UiKit.WARN_AMBER);
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             pLp.rightMargin = uiKit.dp(6);
@@ -469,17 +452,17 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         }
 
         if (isDone) {
-            headRow.addView(smallBadge("✅ 已拍成", 0xFF133022, GREEN_OK));
+            headRow.addView(smallBadge("已拍成", UiKit.SURFACE2, UiKit.OK_GREEN));
         } else if (w.priority <= 1) {
-            headRow.addView(smallBadge("🔥 优先排期", 0xFF3a2312, GOLD));
+            headRow.addView(smallBadge("优先排期", UiKit.ACCENT_TINT, UiKit.ACCENT));
         } else {
-            headRow.addView(smallBadge("⬜ 待拍", 0xFF1e1e2c, UiKit.MUTED));
+            headRow.addView(smallBadge("待拍", UiKit.SURFACE2, UiKit.MUTED));
         }
 
         headRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
 
         if (isDone && !TextUtils.isEmpty(w.episodeId)) {
-            headRow.addView(smallBadge("▶ 立即观看", 0xFF2f2310, GOLD));
+            headRow.addView(smallBadge("立即观看", UiKit.ACCENT_TINT, UiKit.ACCENT));
         }
         card.addView(headRow);
 
@@ -489,7 +472,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         card.addView(titleTv);
 
         if (!TextUtils.isEmpty(w.germanTerm)) {
-            TextView termTv = uiKit.tv(w.germanTerm, 11.5f, GOLD);
+            TextView termTv = uiKit.tv(w.germanTerm, 11.5f, UiKit.ACCENT);
             termTv.setPadding(0, 0, 0, uiKit.dp(4));
             card.addView(termTv);
         }
@@ -503,7 +486,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         }
 
         if (!TextUtils.isEmpty(w.visualVibe)) {
-            TextView vibeTv = uiKit.tv("👗 " + w.visualVibe, 11f, UiKit.MUTED);
+            TextView vibeTv = uiKit.tv(w.visualVibe, 11f, UiKit.MUTED);
             vibeTv.setPadding(0, uiKit.dp(5), 0, 0);
             vibeTv.setMaxLines(1);
             vibeTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -524,7 +507,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
     private void showWishDetailDialog(WishlistStore.WishItem w) {
         StringBuilder msg = new StringBuilder();
-        if (w.pendingSync) msg.append("☁ 状态：已离线保存，连上局域网后将自动同步至 Box .16\n\n");
+        if (w.pendingSync) msg.append("状态：已离线保存，连上局域网后将自动同步至 Box .16\n\n");
         if (!TextUtils.isEmpty(w.germanTerm)) msg.append("核心概念：").append(w.germanTerm).append("\n\n");
         if (!TextUtils.isEmpty(w.angle)) msg.append("切入角度：\n").append(w.angle).append("\n\n");
         if (!TextUtils.isEmpty(w.visualVibe)) msg.append("预设舞台与穿搭：\n").append(w.visualVibe).append("\n\n");
@@ -537,10 +520,10 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
         if (!STATUS_DONE.equals(w.status)) {
             final int nextPrio = w.priority <= 1 ? 2 : 1;
-            b.setNeutralButton(nextPrio == 1 ? "🔥 设为插队优先" : "📌 取消插队", (d, which) ->
+            b.setNeutralButton(nextPrio == 1 ? "设为插队优先" : "取消插队", (d, which) ->
                     wishlistStore.updatePriority(w.id, nextPrio, (online, wid, resMsg) ->
                             Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
-            b.setNegativeButton("🗑 移除愿望", (d, which) ->
+            b.setNegativeButton("移除愿望", (d, which) ->
                     wishlistStore.deleteWish(w.id, (online, wid, resMsg) ->
                             Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
         }
@@ -566,21 +549,8 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private TextView smallBadge(String text, int bg, int fg) {
         TextView tv = uiKit.tv(text, 10.5f, fg);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setBackground(glassBox(bg, 0x22FFFFFF, 10));
+        tv.setBackground(glassBox(bg, UiKit.HAIRLINE, 10));
         tv.setPadding(uiKit.dp(7), uiKit.dp(3), uiKit.dp(7), uiKit.dp(3));
-        return tv;
-    }
-
-    private TextView glassBtn(String text, int bg, int fg, Runnable onClick) {
-        TextView tv = uiKit.tv(text, 12f, fg);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setBackground(uiKit.ripple(glassBox(bg, BORDER_SUBTLE, 16), 16));
-        tv.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
-        uiKit.pressable(tv);
-        tv.setOnClickListener(v -> {
-            haptics.tick(v);
-            onClick.run();
-        });
         return tv;
     }
 

@@ -36,11 +36,6 @@ import java.util.Locale;
 public final class StoryReaderActivity extends Activity implements StoryStore.Listener {
     static final String EXTRA_EPISODE_ID = "episode_id";
 
-    private static final int BORDER_SUBTLE = 0x24FFFFFF;
-    private static final int BORDER_BRIGHT = 0x42FFFFFF;
-    private static final int GOLD = 0xFFF6C177;
-    private static final int GOLD_DEEP = 0xFFD97706;
-    private static final int LAVENDER = 0xFFC4B5FD;
 
     static void open(Context ctx, String episodeId) {
         Intent it = new Intent(ctx, StoryReaderActivity.class);
@@ -70,8 +65,8 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
     private TextView readerTitleTv;
     private TextView readerMetaTv;
     private TextView readerAuthorBadge;
-    private TextView readerAudioBtn;
-    private TextView readerStarBtn;
+    private ImageView readerAudioBtn;
+    private ImageView readerStarBtn;
     private LinearLayout bottomDock;
     private TextView speakerBadge;
     private TextView moodBadge;
@@ -180,7 +175,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
         if (sum != null && !sum.isActive() && !TextUtils.isEmpty(sum.bundleUrl)) {
             readerImagePlaceholder.setVisibility(View.VISIBLE);
-            readerImagePlaceholder.setText("⬇ 正在打包下载整集 Bundle（高清图 + Lyra 语音）…");
+            readerImagePlaceholder.setText("正在打包下载整集 Bundle（高清图 + Lyra 语音）…");
             storyStore.forceDownloadBundle(epId, sum.bundleUrl, (unpacked, err) -> {
                 if (isFinishing()) return;
                 if (unpacked != null && !unpacked.panels.isEmpty()) {
@@ -222,7 +217,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         TextView tv = uiKit.tv(txt, 12f, fg);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(uiKit.dp(11), uiKit.dp(7), uiKit.dp(11), uiKit.dp(7));
-        tv.setBackground(uiKit.ripple(glassBox(fill, BORDER_SUBTLE, 20), 20));
+        tv.setBackground(uiKit.ripple(glassBox(fill, UiKit.HAIRLINE, 20), 20));
         if (onClick != null) {
             tv.setOnClickListener(v -> {
                 haptics.tick(v);
@@ -270,11 +265,8 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         LinearLayout hdrRow = new LinearLayout(this);
         hdrRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView backBtn = glassIconBtn("‹", 0x9912121e, Color.WHITE, this::finish);
-        backBtn.setTextSize(17f);
-        backBtn.setPadding(uiKit.dp(13), uiKit.dp(4), uiKit.dp(13), uiKit.dp(5));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ImageView backBtn = uiKit.iconButton(Icons.BACK, "返回", this::finish);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
         blp.rightMargin = uiKit.dp(10);
         hdrRow.addView(backBtn, blp);
 
@@ -290,10 +282,10 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         titleLine.addView(readerTitleTv, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        readerAuthorBadge = uiKit.tv("✨ Lyra", 9.5f, 0xFF14100a);
+        readerAuthorBadge = uiKit.tv("Lyra", 9.5f, UiKit.ON_ACCENT);
         readerAuthorBadge.setTypeface(Typeface.DEFAULT_BOLD);
         readerAuthorBadge.setPadding(uiKit.dp(7), uiKit.dp(2), uiKit.dp(7), uiKit.dp(2));
-        readerAuthorBadge.setBackground(uiKit.gradient(10, GOLD, 0xFFf472b6));
+        readerAuthorBadge.setBackground(uiKit.rounded(UiKit.ACCENT, 10));
         readerAuthorBadge.setVisibility(View.GONE);
         LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -306,24 +298,23 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         titleWrap.addView(readerMetaTv);
         hdrRow.addView(titleWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        readerAudioBtn = glassIconBtn(storyStore.isAudioAutoPlay() ? "🔊" : "🔇", 0x9912121e, Color.WHITE, () -> {
+        readerAudioBtn = uiKit.iconButton(Icons.SOUND, "伴读开关", () -> {
             boolean next = !storyStore.isAudioAutoPlay();
             storyStore.setAudioAutoPlay(next);
-            readerAudioBtn.setText(next ? "🔊" : "🔇");
+            renderAudioUi();
             if (!next) {
                 stopAudio();
             } else if (currentEp != null && currentPanelIdx < currentEp.panels.size()) {
                 maybePlayPanelAudio(currentEp, currentEp.panels.get(currentPanelIdx), true);
             }
         });
-        LinearLayout.LayoutParams auLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams auLp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
         auLp.leftMargin = uiKit.dp(7);
         hdrRow.addView(readerAudioBtn, auLp);
+        renderAudioUi();
 
-        readerStarBtn = glassIconBtn("☆", 0x9912121e, Color.WHITE, this::onToggleStarClicked);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        readerStarBtn = uiKit.iconButton(Icons.STAR, "收藏珍藏", this::onToggleStarClicked);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
         stLp.leftMargin = uiKit.dp(7);
         hdrRow.addView(readerStarBtn, stLp);
         topHud.addView(hdrRow);
@@ -333,7 +324,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
         cleanHintTv = uiKit.tv("轻点画幅恢复字幕 · 左右翻格 · 下滑退出", 11f, 0xCCffffff);
         cleanHintTv.setPadding(uiKit.dp(13), uiKit.dp(6), uiKit.dp(13), uiKit.dp(6));
-        cleanHintTv.setBackground(glassBox(0x77040408, BORDER_SUBTLE, 18));
+        cleanHintTv.setBackground(glassBox(0x77040408, UiKit.HAIRLINE, 18));
         cleanHintTv.setVisibility(View.GONE);
         FrameLayout.LayoutParams chLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -357,10 +348,10 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         spRow.setGravity(Gravity.CENTER_VERTICAL);
         spRow.setPadding(0, 0, 0, uiKit.dp(9));
 
-        speakerBadge = uiKit.tv("Lyra 🔊", 11.5f, Color.WHITE);
+        speakerBadge = uiKit.tv("Lyra", 11.5f, UiKit.ON_ACCENT);
         speakerBadge.setTypeface(Typeface.DEFAULT_BOLD);
         speakerBadge.setPadding(uiKit.dp(10), uiKit.dp(4), uiKit.dp(10), uiKit.dp(4));
-        speakerBadge.setBackground(uiKit.ripple(uiKit.gradient(14, UiKit.ACCENT, UiKit.ACCENT2), 14));
+        speakerBadge.setBackground(uiKit.ripple(uiKit.rounded(UiKit.ACCENT, 14), 14));
         speakerBadge.setOnClickListener(v -> {
             haptics.tick(v);
             if (currentEp != null && currentPanelIdx < currentEp.panels.size()) {
@@ -372,7 +363,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
         moodBadge = uiKit.tv("温柔", 10.5f, 0xFFd8d6f0);
         moodBadge.setPadding(uiKit.dp(8), uiKit.dp(3), uiKit.dp(8), uiKit.dp(3));
-        moodBadge.setBackground(glassBox(0xFF1f1f30, BORDER_SUBTLE, 12));
+        moodBadge.setBackground(glassBox(0xFF1f1f30, UiKit.HAIRLINE, 12));
         LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mbLp.leftMargin = uiKit.dp(7);
@@ -389,7 +380,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         dialogueTv.setLineSpacing(uiKit.dp(4.5f), 1.0f);
         subCard.addView(dialogueTv);
 
-        speechTv = uiKit.tv("", 11.5f, LAVENDER);
+        speechTv = uiKit.tv("", 11.5f, UiKit.MUTED);
         speechTv.setTypeface(null, Typeface.ITALIC);
         speechTv.setLineSpacing(uiKit.dp(2.5f), 1.0f);
         speechTv.setPadding(0, uiKit.dp(6), 0, 0);
@@ -399,13 +390,13 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         // Golden Takeaway card (final panel)
         takeawayBox = new LinearLayout(this);
         takeawayBox.setOrientation(LinearLayout.VERTICAL);
-        takeawayBox.setBackground(glassBox(0x22F6C177, 0x55F6C177, 14));
+        takeawayBox.setBackground(glassBox(0x14FFFFFF, UiKit.HAIRLINE, 14));
         takeawayBox.setPadding(uiKit.dp(12), uiKit.dp(10), uiKit.dp(12), uiKit.dp(10));
         takeawayBox.setVisibility(View.GONE);
-        TextView tkHdr = uiKit.tv("💡 今日一念", 11.5f, GOLD);
+        TextView tkHdr = uiKit.tv("今日一念", 11.5f, UiKit.ACCENT);
         tkHdr.setTypeface(Typeface.DEFAULT_BOLD);
         takeawayBox.addView(tkHdr);
-        takeawayTv = uiKit.tv("", 13f, 0xFFfef3c7);
+        takeawayTv = uiKit.tv("", 13f, UiKit.TEXT);
         takeawayTv.setLineSpacing(uiKit.dp(3.5f), 1.0f);
         takeawayTv.setPadding(0, uiKit.dp(4), 0, 0);
         takeawayBox.addView(takeawayTv);
@@ -420,7 +411,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         finaleBar.setGravity(Gravity.CENTER_VERTICAL);
         finaleBar.setVisibility(View.GONE);
 
-        finaleStarBtn = uiKit.tv("☆ 收藏珍藏", 13.5f, Color.WHITE);
+        finaleStarBtn = uiKit.tv("收藏珍藏", 13.5f, UiKit.ON_ACCENT);
         finaleStarBtn.setTypeface(Typeface.DEFAULT_BOLD);
         finaleStarBtn.setGravity(Gravity.CENTER);
         finaleStarBtn.setPadding(uiKit.dp(12), uiKit.dp(11), uiKit.dp(12), uiKit.dp(11));
@@ -431,7 +422,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         finaleExitBtn.setTypeface(Typeface.DEFAULT_BOLD);
         finaleExitBtn.setGravity(Gravity.CENTER);
         finaleExitBtn.setPadding(uiKit.dp(12), uiKit.dp(11), uiKit.dp(12), uiKit.dp(11));
-        finaleExitBtn.setBackground(uiKit.ripple(glassBox(0xFF232334, BORDER_BRIGHT, 16), 16));
+        finaleExitBtn.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE2, 20), 20));
         finaleExitBtn.setOnClickListener(v -> {
             haptics.tick(v);
             finish();
@@ -453,14 +444,14 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         navStrip.setGravity(Gravity.CENTER_VERTICAL);
         navStrip.setPadding(0, uiKit.dp(11), 0, 0);
 
-        TextView prevBtn = glassIconBtn("‹ 上一格", 0xFF1d1d2c, UiKit.TEXT, () -> stepPanel(-1));
-        prevBtn.setTextSize(11.5f);
+        TextView prevBtn = glassIconBtn("上一格", UiKit.SURFACE2, UiKit.TEXT, () -> stepPanel(-1));
+        prevBtn.setTextSize(12f);
+        uiKit.icon(prevBtn, Icons.BACK, UiKit.TEXT);
         TextView cleanHint = uiKit.tv("轻点画幅隐藏字幕", 10.5f, 0x88c4c4d8);
         cleanHint.setGravity(Gravity.CENTER);
         cleanHint.setOnClickListener(v -> setCleanView(true));
-        TextView nextBtn = uiKit.pill("下一格 ›", UiKit.ACCENT, Color.WHITE, () -> stepPanel(1));
-        nextBtn.setTextSize(11.5f);
-        nextBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView nextBtn = uiKit.primary("下一格", () -> stepPanel(1));
+        nextBtn.setTextSize(12f);
 
         navStrip.addView(prevBtn);
         navStrip.addView(cleanHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -481,22 +472,24 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         storyStore.toggleStar(currentEp, next);
         currentEp.starred = next;
         renderStarUi(next);
-        if (next) uiKit.heartBurst(root, 0x2605, 88, GOLD);
-        Toast.makeText(this, next ? "★ 已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
+        if (next) ((Icons) readerStarBtn.getDrawable()).pop(readerStarBtn); // quiet: the button, not the art
+        Toast.makeText(this, next ? "已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
     }
 
     private void renderStarUi(boolean starred) {
-        readerStarBtn.setText(starred ? "★" : "☆");
-        readerStarBtn.setTextColor(starred ? GOLD : Color.WHITE);
+        ((Icons) readerStarBtn.getDrawable()).set(starred ? UiKit.ACCENT : UiKit.TEXT, starred);
+        finaleStarBtn.setText(starred ? "已珍藏 · 永久保留" : "收藏珍藏");
         if (starred) {
-            finaleStarBtn.setText("★ 已珍藏 · 永久保留");
-            finaleStarBtn.setBackground(uiKit.ripple(uiKit.gradient(16, GOLD_DEEP, GOLD), 16));
-            finaleStarBtn.setTextColor(0xFF14100a);
+            uiKit.chipState(finaleStarBtn, true);
         } else {
-            finaleStarBtn.setText("☆ 收藏珍藏");
-            finaleStarBtn.setBackground(uiKit.ripple(uiKit.gradient(16, UiKit.ACCENT, UiKit.ACCENT2), 16));
-            finaleStarBtn.setTextColor(Color.WHITE);
+            finaleStarBtn.setBackground(uiKit.ripple(uiKit.rounded(UiKit.ACCENT, 20), 20));
+            finaleStarBtn.setTextColor(UiKit.ON_ACCENT);
         }
+    }
+
+    private void renderAudioUi() {
+        readerAudioBtn.setImageDrawable(new Icons(storyStore.isAudioAutoPlay() ? Icons.SOUND : Icons.MUTE,
+                UiKit.TEXT, getResources().getDisplayMetrics().density));
     }
 
     private boolean handleStageTouch(MotionEvent ev) {
@@ -609,7 +602,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         for (int i = 0; i < total; i++) {
             View fill = ((FrameLayout) segBarRow.getChildAt(i)).getChildAt(0);
             fill.animate().cancel();
-            fill.setBackground(uiKit.rounded(i < currentPanelIdx ? GOLD : Color.WHITE, 2));
+            fill.setBackground(uiKit.rounded(i < currentPanelIdx ? UiKit.ACCENT : Color.WHITE, 2));
             fill.setPivotX(0f);
             if (i == currentPanelIdx) {
                 fill.setScaleX(0f);
@@ -651,7 +644,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
         readerTitleTv.setText(ep.title);
         readerAuthorBadge.setVisibility(ep.isLyraAuthored() ? View.VISIBLE : View.GONE);
-        readerAudioBtn.setText(storyStore.isAudioAutoPlay() ? "🔊" : "🔇");
+        renderAudioUi();
         renderStarUi(starred);
 
         renderSegments(Math.max(ep.panels.size(), ep.panelCount));
@@ -684,10 +677,10 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         String srTag = p.srApplied
                 ? ("0.75B SR" + (p.width > 0 ? (" · " + p.width + "×" + p.height) : ""))
                 : ("ready".equals(p.status) ? (p.width + "×" + p.height) : "冲印中…");
-        readerMetaTv.setText(srTag + (localBundled ? " · 离线包" : "") + (starred ? " · ★ 永久保留" : ""));
+        readerMetaTv.setText(srTag + (localBundled ? " · 离线包" : "") + (starred ? " · 永久保留" : ""));
 
         boolean hasPanelAudio = !TextUtils.isEmpty(p.audioUrl) || !TextUtils.isEmpty(p.audioFile);
-        speakerBadge.setText((!TextUtils.isEmpty(p.speaker) ? p.speaker : "Lyra") + (hasPanelAudio ? " 🔊" : ""));
+        speakerBadge.setText((!TextUtils.isEmpty(p.speaker) ? p.speaker : "Lyra") + (hasPanelAudio ? " · 点击重听" : ""));
         moodBadge.setText(moodLabel(p.mood));
         pageBadge.setText((currentPanelIdx + 1) + " / " + ep.panels.size());
         dialogueTv.setText(!TextUtils.isEmpty(p.dialogue) ? p.dialogue : "……");

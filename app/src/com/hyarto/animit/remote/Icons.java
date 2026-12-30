@@ -1,5 +1,6 @@
 package com.hyarto.animit.remote;
 
+import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -11,13 +12,17 @@ import android.graphics.drawable.Drawable;
 /** Monochrome line icons on a 24x24 grid, drawn in code (the project has no R class). */
 final class Icons extends Drawable {
     static final int FEED = 0, HEART = 1, THEATER = 2, SPARK = 3, SLIDERS = 4, SERVER = 5,
-            STORAGE = 6, DOWNLOAD = 7, CHIP = 8, BATTERY = 9, HAPTIC = 10, CHEVRON = 11;
+            STORAGE = 6, DOWNLOAD = 7, CHIP = 8, BATTERY = 9, HAPTIC = 10, CHEVRON = 11,
+            SEARCH = 12, STAR = 13, CHECK = 14, CLOSE = 15, REFRESH = 16, PLUS = 17, BACK = 18,
+            SOUND = 19, MUTE = 20, PLAY = 21, TRASH = 22, SORT = 23, BOLT = 24, GLOBE = 25;
 
     private final int kind;
     private final float density;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private boolean filled;
+    private float scale = 1f;
+    private ValueAnimator popAnim;
 
     Icons(int kind, int color, float density) {
         this.kind = kind;
@@ -34,6 +39,21 @@ final class Icons extends Drawable {
         invalidateSelf();
     }
 
+    /** The "you did it" feedback: only the glyph swells a little and settles; nothing covers content. */
+    void pop(android.view.View host) {
+        if (popAnim != null) popAnim.cancel();
+        popAnim = ValueAnimator.ofFloat(0f, 1f);
+        popAnim.setDuration(260);
+        popAnim.setInterpolator(UiKit.EASE_OUT);
+        popAnim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            scale = 1f + 0.22f * (float) Math.sin(Math.PI * t);
+            invalidateSelf();
+            host.invalidate(); // inside an ImageSpan there is no drawable callback
+        });
+        popAnim.start();
+    }
+
     @Override public int getIntrinsicWidth() {
         return Math.round(22 * density);
     }
@@ -46,6 +66,7 @@ final class Icons extends Drawable {
         c.save();
         c.translate(getBounds().left, getBounds().top);
         c.scale(getBounds().width() / 24f, getBounds().height() / 24f);
+        c.scale(scale, scale, 12, 12);
         p.setStyle(Paint.Style.STROKE);
         Paint.Style solid = filled ? Paint.Style.FILL_AND_STROKE : Paint.Style.STROKE;
         path.rewind();
@@ -139,6 +160,112 @@ final class Icons extends Drawable {
                 round(c, 8, 4, 16, 20, 2);
                 c.drawLine(4.5f, 8, 4.5f, 16, p);
                 c.drawLine(19.5f, 8, 19.5f, 16, p);
+                break;
+            case SEARCH:
+                c.drawCircle(10.5f, 10.5f, 6, p);
+                c.drawLine(15, 15, 20, 20, p);
+                break;
+            case STAR:
+                p.setStyle(solid);
+                for (int i = 0; i < 10; i++) {
+                    double a = -Math.PI / 2 + i * Math.PI / 5;
+                    float r = (i & 1) == 0 ? 9f : 4f;
+                    float x = 12 + r * (float) Math.cos(a), y = 12.6f + r * (float) Math.sin(a);
+                    if (i == 0) path.moveTo(x, y);
+                    else path.lineTo(x, y);
+                }
+                path.close();
+                c.drawPath(path, p);
+                break;
+            case CHECK:
+                path.moveTo(4.5f, 12.5f);
+                path.lineTo(9.5f, 17.5f);
+                path.lineTo(19.5f, 7);
+                c.drawPath(path, p);
+                break;
+            case CLOSE:
+                c.drawLine(6, 6, 18, 18, p);
+                c.drawLine(18, 6, 6, 18, p);
+                break;
+            case REFRESH:
+                c.drawArc(4.5f, 4.5f, 19.5f, 19.5f, -20, 300, false, p);
+                path.moveTo(19.4f, 4.6f);
+                path.lineTo(19.1f, 9.4f);
+                path.lineTo(14.4f, 9);
+                c.drawPath(path, p);
+                break;
+            case PLUS:
+                c.drawLine(12, 5, 12, 19, p);
+                c.drawLine(5, 12, 19, 12, p);
+                break;
+            case BACK:
+                path.moveTo(14.5f, 5);
+                path.lineTo(7.5f, 12);
+                path.lineTo(14.5f, 19);
+                c.drawPath(path, p);
+                break;
+            case SOUND:
+            case MUTE:
+                path.moveTo(4, 9.5f);
+                path.lineTo(7.5f, 9.5f);
+                path.lineTo(12, 5.5f);
+                path.lineTo(12, 18.5f);
+                path.lineTo(7.5f, 14.5f);
+                path.lineTo(4, 14.5f);
+                path.close();
+                c.drawPath(path, p);
+                if (kind == SOUND) {
+                    c.drawArc(9, 7.5f, 18, 16.5f, -45, 90, false, p);
+                    c.drawArc(7, 4.5f, 21, 19.5f, -45, 90, false, p);
+                } else {
+                    c.drawLine(15.5f, 9.5f, 20.5f, 14.5f, p);
+                    c.drawLine(20.5f, 9.5f, 15.5f, 14.5f, p);
+                }
+                break;
+            case PLAY:
+                p.setStyle(Paint.Style.FILL_AND_STROKE);
+                path.moveTo(8, 5.5f);
+                path.lineTo(18.5f, 12);
+                path.lineTo(8, 18.5f);
+                path.close();
+                c.drawPath(path, p);
+                break;
+            case TRASH:
+                c.drawLine(4.5f, 7, 19.5f, 7, p);
+                c.drawLine(9.5f, 4, 14.5f, 4, p);
+                path.moveTo(6.5f, 7);
+                path.lineTo(7.5f, 20);
+                path.lineTo(16.5f, 20);
+                path.lineTo(17.5f, 7);
+                c.drawPath(path, p);
+                break;
+            case SORT:
+                path.moveTo(8, 19);
+                path.lineTo(8, 5);
+                path.moveTo(4.5f, 8.5f);
+                path.lineTo(8, 5);
+                path.lineTo(11.5f, 8.5f);
+                path.moveTo(16, 5);
+                path.lineTo(16, 19);
+                path.moveTo(12.5f, 15.5f);
+                path.lineTo(16, 19);
+                path.lineTo(19.5f, 15.5f);
+                c.drawPath(path, p);
+                break;
+            case BOLT:
+                path.moveTo(13, 3);
+                path.lineTo(5.5f, 13.5f);
+                path.lineTo(11.5f, 13.5f);
+                path.lineTo(10.5f, 21);
+                path.lineTo(18.5f, 10.5f);
+                path.lineTo(12.5f, 10.5f);
+                path.close();
+                c.drawPath(path, p);
+                break;
+            case GLOBE:
+                c.drawCircle(12, 12, 8.5f, p);
+                c.drawOval(8, 3.5f, 16, 20.5f, p);
+                c.drawLine(3.5f, 12, 20.5f, 12, p);
                 break;
             default: // CHEVRON
                 path.moveTo(9.5f, 6);

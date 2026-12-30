@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Typeface;
+import android.text.TextUtils;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -20,7 +22,7 @@ import android.view.animation.AlphaAnimation;
 import android.view.animation.AnimationSet;
 import android.view.animation.LayoutAnimationController;
 import android.view.animation.TranslateAnimation;
-import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
@@ -41,6 +43,11 @@ final class UiKit {
     static final int ERR_RED = 0xFFff5c5c;
     static final int ACCENT_TINT = 0x2Eff6fa5;
     static final int HAIRLINE = 0x14FFFFFF;
+    /** Text / glyphs on a solid accent fill. */
+    static final int ON_ACCENT = 0xFF1a0b12;
+    /** Destructive actions and failures. */
+    static final int DANGER = 0xFFff7b7b;
+    static final float CARD_RADIUS = 18;
 
     static final PathInterpolator EASE_OUT = new PathInterpolator(0.2f, 1f, 0.32f, 1f);
     static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
@@ -104,26 +111,54 @@ final class UiKit {
         return a;
     }
 
-    /** Pops a heart in the middle of host, then lets it drift up and fade. */
-    void heartBurst(FrameLayout host, float sp) {
-        heartBurst(host, 0x2665, sp, ACCENT);
+    /** Puts a small line icon before the label (survives later setText calls). */
+    Icons icon(TextView v, int kind, int color) {
+        Icons ic = new Icons(kind, color, density);
+        int s = Math.round(v.getTextSize() * 1.15f);
+        ic.setBounds(0, 0, s, s);
+        v.setCompoundDrawables(ic, null, null, null);
+        v.setCompoundDrawablePadding(v.length() == 0 ? 0 : dp(5));
+        return ic;
     }
 
-    void heartBurst(FrameLayout host, int glyph, float sp, int color) {
-        View old = host.findViewWithTag("heartBurst");
-        if (old != null) host.removeView(old);
-        TextView pop = tv(String.valueOf((char) glyph), sp, color);
-        pop.setTag("heartBurst");
-        pop.setShadowLayer(dp(10), 0, dp(2), 0x66000000);
-        host.addView(pop, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-        pop.setScaleX(0.2f);
-        pop.setScaleY(0.2f);
-        pop.animate().scaleX(1.25f).scaleY(1.25f).setDuration(260).setInterpolator(SPRING_POP)
-                .withEndAction(() -> pop.animate().alpha(0f).translationY(-dp(36)).scaleX(0.9f).scaleY(0.9f)
-                        .setStartDelay(120).setDuration(280).setInterpolator(EASE_IN)
-                        .withEndAction(() -> host.removeView(pop)).start())
-                .start();
+    /** The one round header button (refresh, back, close…). */
+    ImageView iconButton(int kind, String label, Runnable onClick) {
+        ImageView b = new ImageView(ctx);
+        b.setImageDrawable(new Icons(kind, TEXT, density));
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        b.setPadding(dp(9), dp(9), dp(9), dp(9));
+        b.setBackground(ripple(rounded(SURFACE2, 18), 18));
+        b.setContentDescription(label);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+        b.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            onClick.run();
+        });
+        pressable(b);
+        return b;
+    }
+
+    /** Drops leading emoji / symbols from a server label so chips match the line-icon style. */
+    static String plain(String s) {
+        int i = 0;
+        while (i < s.length() && !Character.isLetterOrDigit(s.codePointAt(i))) i += Character.charCount(s.codePointAt(i));
+        return i < s.length() ? s.substring(i) : s;
+    }
+
+    /** The one screen title. */
+    TextView title(String text) {
+        TextView t = tv(text, 20f, TEXT);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    /** The one call-to-action look: solid accent, dark bold label. */
+    TextView primary(String text, Runnable onClick) {
+        TextView b = pill(text, ACCENT, ON_ACCENT, onClick);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        return b;
     }
 
     /** Entrance for a single view: fades in while rising a few dp. */

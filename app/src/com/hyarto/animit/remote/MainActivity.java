@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
@@ -629,14 +630,21 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             store.removeFromAutoSaveQueue(it.id);
             store.clearAutoSaveFailed(it.id);
         }
-        if (next) {
-            if (burstAnchor instanceof FrameLayout) uiKit.heartBurst((FrameLayout) burstAnchor, 40);
-            else if (viewer.isVisible()) viewer.burstHeart();
-        }
         updateChipLabels();
         viewer.onMarkChanged(it.id, next);
         if (onlyMarked && !next) rebuildDisplay();
         else adapter.notifyDataSetChanged();
+        if (next) popBadgeAfterRebind(it.id);
+    }
+
+    private void popBadgeAfterRebind(String id) {
+        list.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                list.getViewTreeObserver().removeOnPreDrawListener(this);
+                FeedAdapter.popBadge(FeedAdapter.findVisibleCellFor(list, id));
+                return true;
+            }
+        });
     }
 
     private void retryFailedAutoSaves() {

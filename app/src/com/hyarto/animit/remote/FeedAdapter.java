@@ -13,7 +13,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,7 +28,7 @@ final class FeedAdapter extends BaseAdapter {
     static final class CellHolder {
         ImageView iv;
         Drawable shimmer;
-        TextView heart;
+        ImageView heart;
         FeedItem item;
         int itemIndex = -1;
     }
@@ -109,6 +108,17 @@ final class FeedAdapter extends BaseAdapter {
         return null;
     }
 
+    /** Freshly marked: only the corner badge settles in; the photo stays unobstructed. */
+    static void popBadge(View cell) {
+        if (cell == null || !(cell.getTag() instanceof CellHolder)) return;
+        View badge = ((CellHolder) cell.getTag()).heart;
+        badge.setScaleX(0.5f);
+        badge.setScaleY(0.5f);
+        badge.setAlpha(0f);
+        badge.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240)
+                .setInterpolator(UiKit.SPRING_POP).start();
+    }
+
     @Override public int getCount() { return rows.size(); }
     @Override public Object getItem(int pos) { return rows.get(pos); }
     @Override public long getItemId(int pos) { return pos; }
@@ -139,12 +149,15 @@ final class FeedAdapter extends BaseAdapter {
                 cell.addView(iv, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-                TextView heart = uiKit.tv("♥", cnt == 1 ? 18 : 13, UiKit.ACCENT);
-                heart.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
-                heart.setBackground(uiKit.rounded(0xAA0C0C11, 10));
+                ImageView heart = new ImageView(ctx);
+                Icons glyph = new Icons(Icons.HEART, UiKit.ACCENT, ctx.getResources().getDisplayMetrics().density);
+                glyph.set(UiKit.ACCENT, true);
+                heart.setImageDrawable(glyph);
+                heart.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                heart.setPadding(uiKit.dp(5), uiKit.dp(5), uiKit.dp(5), uiKit.dp(5));
+                heart.setBackground(uiKit.rounded(0x990C0C11, 12));
                 FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.TOP | Gravity.END);
+                        uiKit.dp(24), uiKit.dp(24), Gravity.TOP | Gravity.END);
                 hp.topMargin = uiKit.dp(6);
                 hp.rightMargin = uiKit.dp(6);
                 cell.addView(heart, hp);
@@ -176,7 +189,7 @@ final class FeedAdapter extends BaseAdapter {
             FrameLayout cell = (FrameLayout) row.getChildAt(c);
             CellHolder holder = (CellHolder) cell.getTag();
             ImageView iv = holder.iv;
-            TextView heart = holder.heart;
+            ImageView heart = holder.heart;
             int idx = spec.startIdx + c;
             if (idx >= items.size()) {
                 cell.setVisibility(View.INVISIBLE);
@@ -197,6 +210,10 @@ final class FeedAdapter extends BaseAdapter {
             FeedItem it = items.get(idx);
             holder.item = it;
             holder.itemIndex = idx;
+            heart.animate().cancel();
+            heart.setScaleX(1f);
+            heart.setScaleY(1f);
+            heart.setAlpha(1f);
             heart.setVisibility(it.marked ? View.VISIBLE : View.GONE);
 
             int tileW = JustifiedRowLayout.quantizeWidth(wPx);

@@ -40,13 +40,6 @@ import java.util.Map;
  * Hero Spotlight card for the next unwatched episode, and star-protected cache cleanup.
  */
 final class TheaterPage extends Page implements StoryStore.Listener {
-    private static final int BG_DEEP = UiKit.BG;
-    private static final int CARD_GLASS = 0xFF13131d;
-    private static final int CARD_GLASS2 = 0xFF1b1b29;
-    private static final int BORDER_SUBTLE = 0x24FFFFFF;
-    private static final int BORDER_BRIGHT = 0x42FFFFFF;
-    private static final int GOLD = 0xFFF6C177;
-    private static final int GOLD_DEEP = 0xFFD97706;
 
     private static final int FILTER_ALL = 0;
     private static final int FILTER_UNWATCHED = 1;
@@ -65,7 +58,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
     private TextView shelfSubTv;
     private TextView clearCacheBtn;
-    private TextView composeToggleBtn;
+    private ImageView composeToggleBtn;
     private final TextView[] filterPills = new TextView[4];
     private TextView sortPill;
     private LinearLayout composerCard;
@@ -128,24 +121,9 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         return g;
     }
 
-    private TextView glassIconBtn(String txt, int fill, int fg, Runnable onClick) {
-        TextView tv = uiKit.tv(txt, 12f, fg);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(uiKit.dp(11), uiKit.dp(7), uiKit.dp(11), uiKit.dp(7));
-        tv.setBackground(uiKit.ripple(glassBox(fill, BORDER_SUBTLE, 20), 20));
-        if (onClick != null) {
-            tv.setOnClickListener(v -> {
-                if (haptics != null) haptics.tick(v);
-                onClick.run();
-            });
-        }
-        uiKit.pressable(tv);
-        return tv;
-    }
-
     private View buildUi() {
         FrameLayout root = new FrameLayout(act);
-        root.setBackgroundColor(BG_DEEP);
+        root.setBackgroundColor(UiKit.BG);
 
         ScrollView sv = new ScrollView(act);
         sv.setFillViewport(true);
@@ -158,41 +136,26 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(0, 0, 0, uiKit.dp(6));
 
-        TextView hdr = uiKit.tv("Lyra 思维沙龙", 18.5f, Color.WHITE);
-        hdr.setTypeface(Typeface.DEFAULT_BOLD);
-        hdr.setLetterSpacing(0.02f);
-        hdr.setSingleLine(true);
-        hdr.setEllipsize(TextUtils.TruncateAt.END);
+        TextView hdr = uiKit.title("Lyra 思维沙龙");
         LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         hdrLp.rightMargin = uiKit.dp(6);
         topBar.addView(hdr, hdrLp);
 
-        TextView wishBtn = glassIconBtn("✨ 许愿", CARD_GLASS2, UiKit.TEXT, () -> WishlistActivity.open(act));
-        wishBtn.setTextSize(11.5f);
-        wishBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
-        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wLp.rightMargin = uiKit.dp(6);
-        topBar.addView(wishBtn, wLp);
+        TextView wishBtn = uiKit.pill("许愿", UiKit.SURFACE2, UiKit.TEXT, () -> WishlistActivity.open(act));
+        uiKit.icon(wishBtn, Icons.SPARK, UiKit.ACCENT);
+        uiKit.addChip(topBar, wishBtn);
 
-        composeToggleBtn = glassIconBtn("＋", CARD_GLASS2, UiKit.TEXT, () -> {
-            composerExpanded = !composerExpanded;
+        composeToggleBtn = uiKit.iconButton(Icons.PLUS, "手动开拍", () -> {
             AutoTransition slide = new AutoTransition();
             slide.setDuration(240);
             slide.setInterpolator(UiKit.EASE_OUT);
             TransitionManager.beginDelayedTransition((ViewGroup) composerCard.getParent(), slide);
-            composerCard.setVisibility(composerExpanded ? View.VISIBLE : View.GONE);
-            composeToggleBtn.setText(composerExpanded ? "✕" : "＋");
+            setComposerExpanded(!composerExpanded);
         });
-        composeToggleBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
-        LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ctLp.rightMargin = uiKit.dp(6);
+        LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
+        ctLp.rightMargin = uiKit.dp(8);
         topBar.addView(composeToggleBtn, ctLp);
-
-        TextView refBtn = glassIconBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> storyStore.refreshEpisodes());
-        refBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
-        topBar.addView(refBtn);
+        topBar.addView(uiKit.iconButton(Icons.REFRESH, "刷新", () -> storyStore.refreshEpisodes()));
         col.addView(topBar);
 
         // Row 2: Full-width live status strip + right-aligned Clear Watched pill (zero title crowding)
@@ -200,16 +163,17 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         subRow.setGravity(Gravity.CENTER_VERTICAL);
         subRow.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(12));
 
-        shelfSubTv = uiKit.tv("新剧自动离线缓存 · 🎙 Lyra 伴读", 11.5f, UiKit.MUTED);
+        shelfSubTv = uiKit.tv("新剧自动离线缓存 · Lyra 伴读", 11.5f, UiKit.MUTED);
         shelfSubTv.setSingleLine(true);
         shelfSubTv.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         subLp.rightMargin = uiKit.dp(8);
         subRow.addView(shelfSubTv, subLp);
 
-        clearCacheBtn = glassIconBtn("🧹 清已看", CARD_GLASS2, UiKit.TEXT, this::onClearCacheClicked);
+        clearCacheBtn = uiKit.pill("清已看", UiKit.SURFACE2, UiKit.TEXT, this::onClearCacheClicked);
         clearCacheBtn.setTextSize(11f);
-        clearCacheBtn.setPadding(uiKit.dp(9), uiKit.dp(4), uiKit.dp(9), uiKit.dp(4));
+        clearCacheBtn.setPadding(uiKit.dp(10), uiKit.dp(4), uiKit.dp(10), uiKit.dp(4));
+        uiKit.icon(clearCacheBtn, Icons.TRASH, UiKit.MUTED);
         clearCacheBtn.setVisibility(View.GONE);
         subRow.addView(clearCacheBtn);
         col.addView(subRow);
@@ -220,21 +184,20 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         uiKit.fadeEdges(fScroll);
         LinearLayout filterRow = new LinearLayout(act);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] fLabels = new String[]{"全部", "未看", "★ 珍藏", "离线"};
+        String[] fLabels = new String[]{"全部", "未看", "珍藏", "离线"};
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView fp = uiKit.pill(fLabels[i], CARD_GLASS2, UiKit.TEXT, () -> {
+            TextView fp = uiKit.pill(fLabels[i], UiKit.SURFACE2, UiKit.TEXT, () -> {
                 activeFilter = idx;
                 renderAll();
             });
-            fp.setTextSize(12f);
             filterPills[i] = fp;
             uiKit.addChip(filterRow, fp);
         }
-        sortPill = uiKit.pill("⇅ 最新", CARD_GLASS2, GOLD, () -> {
+        sortPill = uiKit.pill("最新", UiKit.SURFACE2, UiKit.TEXT, () -> {
             storyStore.setSortOldestFirst(!storyStore.isSortOldestFirst());
         });
-        sortPill.setTextSize(12f);
+        uiKit.icon(sortPill, Icons.SORT, UiKit.MUTED);
         uiKit.addChip(filterRow, sortPill);
         fScroll.addView(filterRow);
         LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(
@@ -281,7 +244,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
     private LinearLayout buildComposerCard() {
         LinearLayout composer = new LinearLayout(act);
         composer.setOrientation(LinearLayout.VERTICAL);
-        composer.setBackground(glassBox(CARD_GLASS, BORDER_SUBTLE, 18));
+        composer.setBackground(glassBox(UiKit.SURFACE, UiKit.HAIRLINE, 18));
         composer.setPadding(uiKit.dp(13), uiKit.dp(12), uiKit.dp(13), uiKit.dp(12));
 
         TextView pLbl = uiKit.tv("手动开拍（备用小模型导演）", 11.5f, UiKit.MUTED);
@@ -303,7 +266,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         themeInput.setTextSize(13f);
         themeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         themeInput.setMaxLines(3);
-        themeInput.setBackground(glassBox(CARD_GLASS2, BORDER_SUBTLE, 12));
+        themeInput.setBackground(glassBox(UiKit.SURFACE2, UiKit.HAIRLINE, 12));
         themeInput.setPadding(uiKit.dp(12), uiKit.dp(9), uiKit.dp(12), uiKit.dp(9));
         LinearLayout.LayoutParams inpLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -316,18 +279,24 @@ final class TheaterPage extends Page implements StoryStore.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         actLp.topMargin = uiKit.dp(10);
 
-        panelCountChip = glassIconBtn("🎞 " + selectedPanels + " 格", CARD_GLASS2, UiKit.TEXT, () -> {
+        panelCountChip = uiKit.pill(selectedPanels + " 格", UiKit.SURFACE2, UiKit.TEXT, () -> {
             selectedPanels = (selectedPanels == 4) ? 5 : (selectedPanels == 5 ? 6 : 4);
-            panelCountChip.setText("🎞 " + selectedPanels + " 格");
+            panelCountChip.setText(selectedPanels + " 格");
         });
         actRow.addView(panelCountChip);
         actRow.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
-        createBtn = uiKit.pill("✨ 开拍一集", UiKit.ACCENT, Color.WHITE, this::submitCreateEpisode);
-        createBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        createBtn = uiKit.primary("开拍一集", this::submitCreateEpisode);
         actRow.addView(createBtn);
         composer.addView(actRow, actLp);
         return composer;
+    }
+
+    private void setComposerExpanded(boolean open) {
+        composerExpanded = open;
+        composerCard.setVisibility(open ? View.VISIBLE : View.GONE);
+        composeToggleBtn.setImageDrawable(new Icons(open ? Icons.CLOSE : Icons.PLUS, UiKit.TEXT,
+                act.getResources().getDisplayMetrics().density));
     }
 
     private void rebuildPresetChips() {
@@ -336,12 +305,10 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         presetViews.clear();
         for (StoryStore.PresetInfo p : storyStore.getPresetsSnapshot()) {
             boolean sel = p.id.equals(selectedPresetId);
-            TextView chip = uiKit.pill(p.label, sel ? UiKit.ACCENT : CARD_GLASS2,
-                    sel ? Color.WHITE : UiKit.TEXT, () -> {
+            TextView chip = uiKit.pill(UiKit.plain(p.label), UiKit.SURFACE2, UiKit.TEXT, () -> {
                         selectedPresetId = p.id;
                         updatePresetChipStyles();
                     });
-            chip.setTextSize(11.5f);
             uiKit.chipState(chip, sel);
             uiKit.addChip(presetRow, chip);
             presetViews.put(p.id, chip);
@@ -367,7 +334,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         String theme = themeInput != null ? themeInput.getText().toString().trim() : "";
         storyStore.createEpisodeAsync(selectedPresetId, theme, selectedPanels, (ep, err) -> {
             creating = false;
-            createBtn.setText("✨ 开拍一集");
+            createBtn.setText("开拍一集");
             if (err != null) {
                 Toast.makeText(act, "开拍失败: " + err, Toast.LENGTH_LONG).show();
                 return;
@@ -375,9 +342,9 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             if (themeInput != null) themeInput.setText("");
             composerExpanded = false;
             composerCard.setVisibility(View.GONE);
-            composeToggleBtn.setText("＋");
+            setComposerExpanded(false);
             haptics.confirmDone();
-            Toast.makeText(act, "🎬 已开拍，成片后会自动离线下载", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "已开拍，成片后会自动离线下载", Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -396,7 +363,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         // Filter pills
         filterPills[0].setText("全部 (" + total + ")");
         filterPills[1].setText(unwatched > 0 ? ("未看 (" + unwatched + ")") : "未看");
-        filterPills[2].setText(starred > 0 ? ("★ 珍藏 (" + starred + ")") : "★ 珍藏");
+        filterPills[2].setText(starred > 0 ? ("珍藏 (" + starred + ")") : "珍藏");
         filterPills[3].setText(offline > 0 ? ("离线 (" + offline + ")") : "离线");
         for (int i = 0; i < 4; i++) {
             boolean on = (activeFilter == i);
@@ -405,10 +372,10 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         // Subtitle live status
         if (dl > 0) {
-            shelfSubTv.setText("⬇ 后台自动缓存新剧中 (" + dl + " 集排队) · 已离线 " + offline + " 集");
+            shelfSubTv.setText("后台自动缓存新剧中 (" + dl + " 集排队) · 已离线 " + offline + " 集");
             shelfSubTv.setTextColor(UiKit.WARN_AMBER);
         } else if (storyStore.hasActiveEpisode()) {
-            shelfSubTv.setText("🎬 正在拍片中 · 已离线 " + offline + " 集");
+            shelfSubTv.setText("正在拍片中 · 已离线 " + offline + " 集");
             shelfSubTv.setTextColor(UiKit.WARN_AMBER);
         } else if (storyStore.isOfflineMode()) {
             shelfSubTv.setText("离线模式 · 本地已缓存 " + offline + " 集可直接观看");
@@ -422,13 +389,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         StoryStore.CacheStats cs = storyStore.inspectCacheStats();
         if (cs.clearableWatchedCount > 0) {
             clearCacheBtn.setVisibility(View.VISIBLE);
-            clearCacheBtn.setText(String.format(Locale.US, "🧹 清已看 %.1fM", cs.clearableWatchedBytes / 1048576.0));
-            clearCacheBtn.setBackground(uiKit.ripple(glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
+            clearCacheBtn.setText(String.format(Locale.US, "清已看 %.1fM", cs.clearableWatchedBytes / 1048576.0));
             clearCacheBtn.setTextColor(UiKit.TEXT);
         } else if (cs.clearableUnstarredBytes > 512 * 1024) {
             clearCacheBtn.setVisibility(View.VISIBLE);
-            clearCacheBtn.setText(String.format(Locale.US, "🧹 %.1fM", cs.clearableUnstarredBytes / 1048576.0));
-            clearCacheBtn.setBackground(uiKit.ripple(glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
+            clearCacheBtn.setText(String.format(Locale.US, "清缓存 %.1fM", cs.clearableUnstarredBytes / 1048576.0));
             clearCacheBtn.setTextColor(UiKit.MUTED);
         } else {
             clearCacheBtn.setVisibility(View.GONE);
@@ -436,7 +401,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         if (sortPill != null) {
             boolean asc = storyStore.isSortOldestFirst();
-            sortPill.setText(asc ? "⇅ 顺看" : "⇅ 最新");
+            sortPill.setText(asc ? "顺看" : "最新");
             uiKit.chipState(sortPill, asc);
         }
 
@@ -486,13 +451,13 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             gridSectionTitle.setVisibility(View.GONE);
             shelfEmptyTv.setVisibility(View.VISIBLE);
             if (activeFilter == FILTER_UNWATCHED) {
-                shelfEmptyTv.setText("全部剧集都刷完啦！✨\n等 Lyra 执导新片后会自动下载到这里");
+                shelfEmptyTv.setText("全部剧集都刷完啦！\n等 Lyra 执导新片后会自动下载到这里");
             } else if (activeFilter == FILTER_STARRED) {
-                shelfEmptyTv.setText("还没有 ★ 珍藏剧集\n看完一集后点「★ 收藏珍藏」就会永久保留在手机本地");
+                shelfEmptyTv.setText("还没有珍藏剧集\n看完一集后点「收藏珍藏」就会永久保留在手机本地");
             } else if (activeFilter == FILTER_OFFLINE) {
                 shelfEmptyTv.setText("当前没有离线缓存的剧集\n连上局域网会自动打包缓存新剧");
             } else {
-                shelfEmptyTv.setText("还没有剧场集数，点右上角「＋」或让 Lyra 亲笔开拍吧");
+                shelfEmptyTv.setText("还没有剧场集数，点右上角 + 或让 Lyra 亲笔开拍吧");
             }
             return;
         }
@@ -530,7 +495,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             return;
         }
         gridSectionTitle.setVisibility(View.VISIBLE);
-        gridSectionTitle.setText(activeFilter == FILTER_STARRED ? "★ 我的珍藏（永久保留本地）"
+        gridSectionTitle.setText(activeFilter == FILTER_STARRED ? "我的珍藏（永久保留本地）"
                 : (activeFilter == FILTER_UNWATCHED ? "待看队列" : "剧场书架"));
 
         int screenW = act.getResources().getDisplayMetrics().widthPixels;
@@ -568,8 +533,8 @@ final class TheaterPage extends Page implements StoryStore.Listener {
     private View buildHeroCard(StoryStore.EpisodeData ep) {
         int heroH = uiKit.dp(198);
         FrameLayout card = new FrameLayout(act);
-        card.setBackgroundColor(CARD_GLASS);
-        uiKit.roundClip(card, 20);
+        card.setBackgroundColor(UiKit.SURFACE);
+        uiKit.roundClip(card, UiKit.CARD_RADIUS);
         uiKit.pressable(card);
 
         ImageView bg = new ImageView(act);
@@ -589,7 +554,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         card.addView(scrimV, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
         View border = new View(act);
-        border.setBackground(glassBox(Color.TRANSPARENT, BORDER_BRIGHT, 20));
+        border.setBackground(glassBox(Color.TRANSPARENT, UiKit.HAIRLINE, UiKit.CARD_RADIUS));
         card.addView(border, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
         LinearLayout content = new LinearLayout(act);
@@ -601,18 +566,18 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         boolean cached = storyStore.isBundleCached(ep.id);
         boolean dl = storyStore.isDownloading(ep.id);
 
-        TextView upNext = uiKit.tv(ep.isLyraAuthored() ? "✨ Lyra 亲笔 · 最新未看" : "✨ 最新未看", 10.5f, 0xFF14100a);
+        TextView upNext = uiKit.tv(ep.isLyraAuthored() ? "Lyra 亲笔 · 最新未看" : "最新未看", 10.5f, UiKit.ON_ACCENT);
         upNext.setTypeface(Typeface.DEFAULT_BOLD);
         upNext.setPadding(uiKit.dp(9), uiKit.dp(3), uiKit.dp(9), uiKit.dp(3));
-        upNext.setBackground(uiKit.gradient(12, GOLD, 0xFFf472b6));
+        upNext.setBackground(uiKit.rounded(UiKit.ACCENT, 12));
         topRow.addView(upNext);
 
         topRow.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
-        String stateTxt = dl ? "⬇ 缓存中…" : (cached ? "✓ 离线秒开" : "☁ 点击播放");
+        String stateTxt = dl ? "缓存中…" : (cached ? "离线秒开" : "点击播放");
         TextView stPill = uiKit.tv(stateTxt, 10.5f, cached ? UiKit.OK_GREEN : (dl ? UiKit.WARN_AMBER : Color.WHITE));
         stPill.setPadding(uiKit.dp(8), uiKit.dp(3), uiKit.dp(8), uiKit.dp(3));
-        stPill.setBackground(glassBox(0xAA10101a, BORDER_SUBTLE, 12));
+        stPill.setBackground(glassBox(0xAA10101a, UiKit.HAIRLINE, 12));
         topRow.addView(stPill);
         content.addView(topRow);
 
@@ -637,14 +602,15 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         ctaRow.setGravity(Gravity.CENTER_VERTICAL);
         ctaRow.setPadding(0, uiKit.dp(10), 0, 0);
 
-        TextView playBtn = uiKit.tv("▶  进入剧场", 12.5f, Color.WHITE);
+        TextView playBtn = uiKit.tv("进入剧场", 12.5f, UiKit.ON_ACCENT);
+        uiKit.icon(playBtn, Icons.PLAY, UiKit.ON_ACCENT);
         playBtn.setTypeface(Typeface.DEFAULT_BOLD);
         playBtn.setPadding(uiKit.dp(14), uiKit.dp(7), uiKit.dp(14), uiKit.dp(7));
-        playBtn.setBackground(uiKit.gradient(18, UiKit.ACCENT, UiKit.ACCENT2));
+        playBtn.setBackground(uiKit.rounded(UiKit.ACCENT, 18));
         ctaRow.addView(playBtn);
 
         String infoTxt = "  " + ep.readyPanels + " 格 2×超分"
-                + (ep.hasAudio ? " · 🎙 英文伴读" : "")
+                + (ep.hasAudio ? " · 英文伴读" : "")
                 + (ep.bundleBytes > 0 ? String.format(Locale.US, " · %.1fM", ep.bundleBytes / 1048576.0) : "");
         TextView meta = uiKit.tv(infoTxt, 11f, 0xFFc8c6dc);
         meta.setMaxLines(1);
@@ -668,8 +634,8 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
     private View buildEpisodeCard(StoryStore.EpisodeData ep, int cardW, int cardH) {
         FrameLayout card = new FrameLayout(act);
-        card.setBackgroundColor(CARD_GLASS);
-        uiKit.roundClip(card, 18);
+        card.setBackgroundColor(UiKit.SURFACE);
+        uiKit.roundClip(card, UiKit.CARD_RADIUS);
         uiKit.pressable(card);
 
         ImageView cover = new ImageView(act);
@@ -679,7 +645,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         if (!bindCoverImage(ep, cover, Math.max(360, cardW))) {
-            TextView wait = uiKit.tv(ep.isActive() ? "✨ 拍摄中…" : ("error".equals(ep.status) ? "⚠ 出错" : "🎬"),
+            TextView wait = uiKit.tv(ep.isActive() ? "拍摄中…" : ("error".equals(ep.status) ? "出错" : "暂无封面"),
                     13.5f, UiKit.MUTED);
             wait.setGravity(Gravity.CENTER);
             card.addView(wait, new FrameLayout.LayoutParams(
@@ -694,7 +660,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         boolean starred = storyStore.isStarred(ep.id);
         View border = new View(act);
-        border.setBackground(glassBox(Color.TRANSPARENT, starred ? 0x66F6C177 : BORDER_SUBTLE, 18));
+        border.setBackground(glassBox(Color.TRANSPARENT, starred ? UiKit.ACCENT : UiKit.HAIRLINE, UiKit.CARD_RADIUS));
         card.addView(border, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -703,14 +669,12 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         topBadges.setGravity(Gravity.CENTER_VERTICAL);
         topBadges.setPadding(uiKit.dp(8), uiKit.dp(8), uiKit.dp(8), 0);
 
-        String leftTxt = ep.isLyraAuthored() ? "✨ Lyra"
-                : ("essay".equals(ep.kind) ? "💡 沙龙" : "🎬 剧场");
-        TextView kindBadge = uiKit.tv(leftTxt, 10f, ep.isLyraAuthored() ? 0xFF14100a : Color.WHITE);
+        String leftTxt = ep.isLyraAuthored() ? "Lyra"
+                : ("essay".equals(ep.kind) ? "沙龙" : "剧场");
+        TextView kindBadge = uiKit.tv(leftTxt, 10f, ep.isLyraAuthored() ? UiKit.ACCENT : Color.WHITE);
         kindBadge.setTypeface(Typeface.DEFAULT_BOLD);
         kindBadge.setPadding(uiKit.dp(7), uiKit.dp(3), uiKit.dp(7), uiKit.dp(3));
-        kindBadge.setBackground(ep.isLyraAuthored()
-                ? uiKit.gradient(10, GOLD, 0xFFf472b6)
-                : glassBox(0xB8141422, BORDER_SUBTLE, 10));
+        kindBadge.setBackground(glassBox(0xCC141422, UiKit.HAIRLINE, 10));
         topBadges.addView(kindBadge);
 
         topBadges.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
@@ -725,26 +689,27 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             st.setBackground(uiKit.rounded(UiKit.WARN_AMBER, 10));
             topBadges.addView(st);
         } else if (starred) {
-            TextView st = uiKit.tv("★ 珍藏", 10f, GOLD);
+            TextView st = uiKit.tv("珍藏", 10f, UiKit.ACCENT);
+            uiKit.icon(st, Icons.STAR, UiKit.ACCENT).set(UiKit.ACCENT, true);
             st.setTypeface(Typeface.DEFAULT_BOLD);
             st.setPadding(uiKit.dp(7), uiKit.dp(3), uiKit.dp(7), uiKit.dp(3));
-            st.setBackground(glassBox(0xCC1a1408, 0x66F6C177, 10));
+            st.setBackground(glassBox(0xCC141422, UiKit.HAIRLINE, 10));
             topBadges.addView(st);
         } else if (dl) {
-            TextView st = uiKit.tv("⬇ 缓存中", 9.5f, UiKit.WARN_AMBER);
+            TextView st = uiKit.tv("缓存中", 9.5f, UiKit.WARN_AMBER);
             st.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
-            st.setBackground(glassBox(0xCC12121c, BORDER_SUBTLE, 10));
+            st.setBackground(glassBox(0xCC12121c, UiKit.HAIRLINE, 10));
             topBadges.addView(st);
         } else if (!watched && ep.isReady()) {
-            TextView st = uiKit.tv(cached ? "● 未看" : "未看", 9.5f, Color.WHITE);
+            TextView st = uiKit.tv(cached ? "● 未看" : "未看", 9.5f, UiKit.ON_ACCENT);
             st.setTypeface(Typeface.DEFAULT_BOLD);
             st.setPadding(uiKit.dp(7), uiKit.dp(2), uiKit.dp(7), uiKit.dp(2));
-            st.setBackground(uiKit.gradient(10, UiKit.ACCENT, UiKit.ACCENT2));
+            st.setBackground(uiKit.rounded(UiKit.ACCENT, 10));
             topBadges.addView(st);
         } else if (watched) {
-            TextView st = uiKit.tv("✓ 已看", 9.5f, 0xFFa8a8be);
+            TextView st = uiKit.tv("已看", 9.5f, 0xFFa8a8be);
             st.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
-            st.setBackground(glassBox(0xB012121c, BORDER_SUBTLE, 10));
+            st.setBackground(glassBox(0xB012121c, UiKit.HAIRLINE, 10));
             topBadges.addView(st);
         }
         card.addView(topBadges, new FrameLayout.LayoutParams(
@@ -765,11 +730,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         if (ep.isActive()) {
             sub = !TextUtils.isEmpty(ep.stageDetail) ? ep.stageDetail : ("制作中 · " + ep.status);
         } else if ("error".equals(ep.status)) {
-            sub = "⚠ " + (!TextUtils.isEmpty(ep.error) ? ep.error : "生成失败");
+            sub = !TextUtils.isEmpty(ep.error) ? ep.error : "生成失败";
         } else {
             long bsz = storyStore.getBundleBytes(ep.id);
             sub = ep.readyPanels + "格"
-                    + (ep.hasAudio ? " · 🎙" : "")
+                    + (ep.hasAudio ? " · 伴读" : "")
                     + (cached ? String.format(Locale.US, " · 离线 %.1fM", bsz / 1048576.0) : "");
         }
         TextView metaTv = uiKit.tv(sub, 10.5f, ep.isActive() ? UiKit.WARN_AMBER : (cached ? UiKit.OK_GREEN : 0xFFbdbcd4));
@@ -861,23 +826,23 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         List<String> opts = new ArrayList<>();
         List<Runnable> acts = new ArrayList<>();
 
-        opts.add(starred ? "☆ 取消珍藏（允许参与缓存清理）" : "★ 收藏珍藏（永久保留本地缓存）");
+        opts.add(starred ? "取消珍藏（允许参与缓存清理）" : "收藏珍藏（永久保留本地缓存）");
         acts.add(() -> {
             haptics.markSwitch(null, !starred);
             storyStore.toggleStar(ep, !starred);
-            Toast.makeText(act, !starred ? "★ 已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, !starred ? "已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
         });
 
         if (cached && !starred) {
             long sz = storyStore.getBundleBytes(ep.id);
-            opts.add(String.format(Locale.US, "🧹 清理本集本地缓存 (%.1f MB)", sz / 1048576.0));
+            opts.add(String.format(Locale.US, "清理本集本地缓存 (%.1f MB)", sz / 1048576.0));
             acts.add(() -> {
                 storyStore.clearSingleNonStarred(ep.id);
                 haptics.confirmDone();
                 Toast.makeText(act, "已清理本集手机缓存", Toast.LENGTH_SHORT).show();
             });
         } else if (!cached && !ep.isActive() && !TextUtils.isEmpty(ep.bundleUrl)) {
-            opts.add("⬇ 立即下载离线 Bundle");
+            opts.add("立即下载离线 Bundle");
             acts.add(() -> {
                 storyStore.forceDownloadBundle(ep.id, ep.bundleUrl, null);
                 Toast.makeText(act, "已加入后台离线下载队列", Toast.LENGTH_SHORT).show();
