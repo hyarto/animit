@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class FeedStore {
-    static final long MAX_CACHE_BYTES = 8L * 1024 * 1024 * 1024; // 8.0 GiB
+    static final long MAX_CACHE_BYTES = 16L * 1024 * 1024 * 1024; // 16.0 GiB
     static final long MAX_HQ_CACHE_BYTES = 256L * 1024 * 1024;   // 256 MiB HQ cache
 
     private final File rootDir;

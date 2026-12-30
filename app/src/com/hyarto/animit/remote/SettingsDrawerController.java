@@ -154,7 +154,8 @@ final class SettingsDrawerController {
             int n = store.localCount();
             long mb = store.localBytes() / (1024L * 1024L);
             cacheBar.setProgress(Math.min(1f, store.localBytes() / (float) FeedStore.MAX_CACHE_BYTES));
-            cacheLabel.setText(mb + " MB / 8192 MB (" + n + " cached, " + store.unseenLocalCount()
+            long maxMb = FeedStore.MAX_CACHE_BYTES / (1024L * 1024L);
+            cacheLabel.setText(mb + " MB / " + maxMb + " MB (" + n + " cached, " + store.unseenLocalCount()
                     + " unseen, " + store.seenCount() + " seen, " + store.markedCount() + " marked)");
         }
         if (workerBtn != null && host != null) {
@@ -198,7 +199,7 @@ final class SettingsDrawerController {
     }
 
     private void buildCacheSection(LinearLayout body) {
-        TextView ch = uiKit.tv("Local Rolling WebP Cache (8 GB max)", 12, UiKit.MUTED);
+        TextView ch = uiKit.tv("Local Rolling WebP Cache (16 GB max)", 12, UiKit.MUTED);
         ch.setPadding(0, uiKit.dp(18), 0, uiKit.dp(4));
         body.addView(ch);
         cacheLabel = uiKit.tv("", 12.5f, UiKit.TEXT);
