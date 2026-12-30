@@ -139,7 +139,11 @@ final class SrTabController implements LocalSrEngine.StateListener {
                 Toast.makeText(ctx, "NPU 测速完成！", Toast.LENGTH_SHORT).show();
             });
         }));
-        card.addView(modelRow);
+        HorizontalScrollView modelScroll = new HorizontalScrollView(ctx);
+        modelScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(modelScroll);
+        modelScroll.addView(modelRow);
+        card.addView(modelScroll);
 
         // Primary Pick CTA + options row
         LinearLayout ctaRow = new LinearLayout(ctx);
@@ -158,6 +162,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
 
         HorizontalScrollView optScroll = new HorizontalScrollView(ctx);
         optScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(optScroll);
         LinearLayout optRow = new LinearLayout(ctx);
         scaleChip = uiKit.pill("倍率: 2×", UiKit.SURFACE2, UiKit.TEXT, () -> {
             scale = (scale > 1.75f) ? 1.5f : 2.0f;
@@ -198,6 +203,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
         // 2. Queue & History Horizontal Strip
         HorizontalScrollView qScroll = new HorizontalScrollView(ctx);
         qScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(qScroll);
         queueRow = new LinearLayout(ctx);
         queueRow.setGravity(Gravity.CENTER_VERTICAL);
         qScroll.addView(queueRow);
@@ -258,6 +264,8 @@ final class SrTabController implements LocalSrEngine.StateListener {
         refresh();
         return root;
     }
+
+    private String queueSig;
 
     void setVisible(boolean visible) {
         if (root != null) {
@@ -347,7 +355,9 @@ final class SrTabController implements LocalSrEngine.StateListener {
         unloadBtn.setVisibility(loaded && !engine.isBusy() ? View.VISIBLE : View.GONE);
 
         List<LocalSrEngine.ExpJob> jobs = engine.getExpJobsSnapshot();
-        queueRow.removeAllViews();
+        // Progress callbacks are frequent: rebuild the chips only when jobs or selection change
+        // (a rebuild would drop the pressed state and any in-progress tap).
+        boolean rebuild;
         if (!jobs.isEmpty()) {
             // Auto-select latest completed job if current selection isn't done yet
             if (selectedJob == null || (selectedJob.status != LocalSrEngine.ExpJob.STATUS_DONE)) {
@@ -359,6 +369,13 @@ final class SrTabController implements LocalSrEngine.StateListener {
                     }
                 }
             }
+        }
+        StringBuilder sig = new StringBuilder(selectedJob != null ? selectedJob.id : "");
+        for (LocalSrEngine.ExpJob j : jobs) sig.append('|').append(j.id).append(':').append(j.status);
+        rebuild = !sig.toString().equals(queueSig);
+        queueSig = sig.toString();
+        if (rebuild) queueRow.removeAllViews();
+        if (rebuild && !jobs.isEmpty()) {
             for (LocalSrEngine.ExpJob j : jobs) {
                 boolean isSel = (selectedJob != null && selectedJob.id.equals(j.id));
                 String prefix;
@@ -437,8 +454,13 @@ final class SrTabController implements LocalSrEngine.StateListener {
             if (bmp != null) {
                 ui.post(() -> {
                     if (key.equals(lastBoundKey)) {
-                        if (keepZoom) previewImg.setBitmapKeepZoom(bmp);
-                        else previewImg.setBitmapReset(bmp);
+                        if (keepZoom) {
+                            previewImg.setBitmapKeepZoom(bmp); // A/B compare stays instant
+                        } else {
+                            previewImg.setBitmapReset(bmp);
+                            previewImg.setAlpha(0f);
+                            previewImg.animate().alpha(1f).setDuration(220).setInterpolator(UiKit.EASE_OUT).start();
+                        }
                     }
                 });
             }

@@ -109,14 +109,27 @@ public class SnapTest {
         }
     }
 
-    static void shot(Activity a, String name) {
+    static void shot(Activity a, String name) throws Exception {
         View v = a.getWindow().getDecorView();
         Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
+        // Manual draws don't advance the drawing clock, so view (layout) animations would stay on
+        // frame 0. Start them, drop them, and capture the end state.
+        v.draw(new Canvas(b));
+        clearAnimations(v);
+        b.eraseColor(0);
         v.draw(new Canvas(b));
         Bitmap small = Bitmap.createScaledBitmap(b, v.getWidth() / 2, v.getHeight() / 2, true);
         try (OutputStream o = new FileOutputStream(new File(OUT, name + ".png"))) {
             small.compress(Bitmap.CompressFormat.PNG, 100, o);
         } catch (IOException e) { throw new RuntimeException(e); }
+    }
+
+    static void clearAnimations(View v) {
+        v.clearAnimation();
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) clearAnimations(g.getChildAt(i));
+        }
     }
 
     static View find(View v, String text) {

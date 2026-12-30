@@ -24,8 +24,8 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Fling velocity for swipe/dismiss; sticky startDelay
 
 ## 4. Story / Wishlist / SR
-- [ ] Theater: full rebuild on each store change flickers
-- [ ] Reader: panel transitions, subtitle/finale motion
+- [x] Theater: full rebuild on each store change flickers
+- [x] Reader: panel transitions, subtitle/finale motion
 - [x] Activity open/close transitions
 - [ ] Wishlist / SR Lab list motion and consistency
 
