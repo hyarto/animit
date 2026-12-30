@@ -178,6 +178,12 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         titleCol.addView(shelfSubTv);
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
+        TextView wishBtn = glassIconBtn("✨ 许愿", 0xFF2c2112, GOLD, () -> WishlistActivity.open(this));
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wLp.rightMargin = uiKit.dp(6);
+        topBar.addView(wishBtn, wLp);
+
         clearCacheBtn = glassIconBtn("🧹 清已看", 0xFF3a1a12, 0xFFfde68a, this::onClearCacheClicked);
         clearCacheBtn.setVisibility(View.GONE);
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
