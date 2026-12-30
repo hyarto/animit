@@ -1,6 +1,8 @@
 package com.hyarto.animit.remote;
 
+import android.app.Activity;
 import android.app.Application;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -81,6 +83,49 @@ public final class AnimitApp extends Application implements SyncManager.Listener
         wishlistStore = new WishlistStore(this, prefs, ui);
         wishlistStore.syncAsync(true);
         sync.registerWifiCallback();
+        registerActivityLifecycleCallbacks(new ForegroundTracker());
+    }
+
+    // --------------------------------------------------------- Foreground sync
+    static final long FOREGROUND_POLL_MS = 30_000L;
+    private int startedActivities = 0;
+
+    /** Pulls new content while ANY of our screens is visible, not just MainActivity. */
+    private final Runnable foregroundTick = new Runnable() {
+        @Override public void run() {
+            pullNow();
+            ui.postDelayed(this, FOREGROUND_POLL_MS);
+        }
+    };
+
+    void pullNow() {
+        sync.syncNow(false);
+        if (storyStore != null) storyStore.refreshEpisodes();
+        if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
+            autoSave.triggerQueue(false);
+        }
+    }
+
+    private final class ForegroundTracker implements ActivityLifecycleCallbacks {
+        @Override public void onActivityStarted(Activity a) {
+            if (startedActivities++ == 0) {
+                ui.removeCallbacks(foregroundTick);
+                ui.post(foregroundTick);
+            }
+        }
+
+        @Override public void onActivityStopped(Activity a) {
+            if (--startedActivities <= 0) {
+                startedActivities = 0;
+                ui.removeCallbacks(foregroundTick);
+            }
+        }
+
+        @Override public void onActivityCreated(Activity a, Bundle b) {}
+        @Override public void onActivityResumed(Activity a) {}
+        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+        @Override public void onActivityDestroyed(Activity a) {}
     }
 
     void setUiListener(UiListener l) {

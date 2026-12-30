@@ -29,6 +29,12 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Activity open/close transitions
 - [x] Wishlist / SR Lab list motion and consistency
 
+## UI step 2 (bottom nav)
+- [x] Fix: new content only pulled while MainActivity resumed (ticker now in `AnimitApp.ForegroundTracker`)
+- [ ] Bottom navigation shell: 图流 / 收藏 / 沙龙 / 实验室 / 设置 (Theater + SR Lab become pages)
+- [ ] Settings as its own page, one visual style
+- [ ] Unify multi-coloured chips; update snapshot harness
+
 ## Next: needs a real phone (ideally the Fold6)
 - [ ] `bash app/build_apk.sh` with NDK + QAIRT (only javac/aapt2/d8 verified in the sandbox)
 - [ ] Feel check: hero open/close, stagger entrances, sheet drag vs. ScrollView, predictive-back / activity transitions

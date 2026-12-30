@@ -82,14 +82,6 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private ScaleGestureDetector pinch;
     private float pinchAcc = 1f;
 
-    private final Runnable autoSyncTick = new Runnable() {
-        @Override public void run() {
-            sync.syncNow(false);
-            if (app.storyStore != null) app.storyStore.refreshEpisodes();
-            ui.postDelayed(this, 30000);
-        }
-    };
-
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         app = (AnimitApp) getApplication();
@@ -127,11 +119,6 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         updateStatusLine();
         requestNotificationPermissionIfNeeded();
         BackgroundWorkService.syncState(this);
-        sync.syncNow(false);
-        if (app.storyStore != null) app.storyStore.refreshEpisodes();
-        if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
-            autoSave.triggerQueue(false);
-        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -181,21 +168,13 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     @Override protected void onResume() {
         super.onResume();
         app.setUiListener(this);
-        ui.removeCallbacks(autoSyncTick);
-        ui.postDelayed(autoSyncTick, 30000);
         BackgroundWorkService.syncState(this);
-        sync.syncNow(false);
-        if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
-            autoSave.triggerQueue(false);
-        }
         updateChipLabels();
         updateStatusLine();
-        if (app.storyStore != null) app.storyStore.refreshEpisodes();
     }
 
     @Override protected void onPause() {
         super.onPause();
-        ui.removeCallbacks(autoSyncTick);
         store.flushSeen();
     }
 
