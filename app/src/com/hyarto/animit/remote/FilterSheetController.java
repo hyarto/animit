@@ -217,15 +217,11 @@ final class FilterSheetController {
     private void refreshDraftUi() {
         for (int i = 0; i < srBtns.length; i++) {
             boolean on = (i == draftSrMode);
-            srBtns[i].setBackground(uiKit.ripple(
-                    on ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
-            srBtns[i].setTextColor(on ? Color.WHITE : UiKit.TEXT);
+            uiKit.chipState(srBtns[i], on);
         }
         for (int i = 0; i < resBtns.length; i++) {
             boolean on = (i == draftResMode);
-            resBtns[i].setBackground(uiKit.ripple(
-                    on ? uiKit.rounded(0xFF059669, 20) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
-            resBtns[i].setTextColor(on ? Color.WHITE : UiKit.TEXT);
+            uiKit.chipState(resBtns[i], on);
         }
         updateMatchCount();
     }

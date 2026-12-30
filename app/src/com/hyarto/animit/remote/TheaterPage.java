@@ -167,7 +167,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         hdrLp.rightMargin = uiKit.dp(6);
         topBar.addView(hdr, hdrLp);
 
-        TextView wishBtn = glassIconBtn("✨ 许愿", 0xFF2c2112, GOLD, () -> WishlistActivity.open(act));
+        TextView wishBtn = glassIconBtn("✨ 许愿", CARD_GLASS2, UiKit.TEXT, () -> WishlistActivity.open(act));
         wishBtn.setTextSize(11.5f);
         wishBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
         LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
@@ -207,7 +207,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         subLp.rightMargin = uiKit.dp(8);
         subRow.addView(shelfSubTv, subLp);
 
-        clearCacheBtn = glassIconBtn("🧹 清已看", 0xFF3a1a12, 0xFFfde68a, this::onClearCacheClicked);
+        clearCacheBtn = glassIconBtn("🧹 清已看", CARD_GLASS2, UiKit.TEXT, this::onClearCacheClicked);
         clearCacheBtn.setTextSize(11f);
         clearCacheBtn.setPadding(uiKit.dp(9), uiKit.dp(4), uiKit.dp(9), uiKit.dp(4));
         clearCacheBtn.setVisibility(View.GONE);
@@ -342,6 +342,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
                         updatePresetChipStyles();
                     });
             chip.setTextSize(11.5f);
+            uiKit.chipState(chip, sel);
             uiKit.addChip(presetRow, chip);
             presetViews.put(p.id, chip);
         }
@@ -351,9 +352,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         for (Map.Entry<String, TextView> e : presetViews.entrySet()) {
             boolean sel = e.getKey().equals(selectedPresetId);
             TextView v = e.getValue();
-            v.setBackground(uiKit.ripple(
-                    sel ? uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2) : uiKit.rounded(CARD_GLASS2, 20), 20));
-            v.setTextColor(sel ? Color.WHITE : UiKit.TEXT);
+            uiKit.chipState(v, sel);
         }
     }
 
@@ -401,17 +400,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         filterPills[3].setText(offline > 0 ? ("离线 (" + offline + ")") : "离线");
         for (int i = 0; i < 4; i++) {
             boolean on = (activeFilter == i);
-            if (on) {
-                int c1 = (i == FILTER_STARRED) ? GOLD_DEEP : UiKit.ACCENT;
-                int c2 = (i == FILTER_STARRED) ? GOLD : UiKit.ACCENT2;
-                filterPills[i].setBackground(uiKit.ripple(uiKit.gradient(20, c1, c2), 20));
-                filterPills[i].setTextColor(i == FILTER_STARRED ? 0xFF14100a : Color.WHITE);
-                filterPills[i].setTypeface(Typeface.DEFAULT_BOLD);
-            } else {
-                filterPills[i].setBackground(uiKit.ripple(glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
-                filterPills[i].setTextColor(UiKit.MUTED);
-                filterPills[i].setTypeface(Typeface.DEFAULT);
-            }
+            uiKit.chipState(filterPills[i], on);
         }
 
         // Subtitle live status
@@ -434,8 +423,8 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         if (cs.clearableWatchedCount > 0) {
             clearCacheBtn.setVisibility(View.VISIBLE);
             clearCacheBtn.setText(String.format(Locale.US, "🧹 清已看 %.1fM", cs.clearableWatchedBytes / 1048576.0));
-            clearCacheBtn.setBackground(uiKit.ripple(glassBox(0xFF3a1a12, 0x55fb923c, 20), 20));
-            clearCacheBtn.setTextColor(0xFFfde68a);
+            clearCacheBtn.setBackground(uiKit.ripple(glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
+            clearCacheBtn.setTextColor(UiKit.TEXT);
         } else if (cs.clearableUnstarredBytes > 512 * 1024) {
             clearCacheBtn.setVisibility(View.VISIBLE);
             clearCacheBtn.setText(String.format(Locale.US, "🧹 %.1fM", cs.clearableUnstarredBytes / 1048576.0));
@@ -448,10 +437,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         if (sortPill != null) {
             boolean asc = storyStore.isSortOldestFirst();
             sortPill.setText(asc ? "⇅ 顺看" : "⇅ 最新");
-            sortPill.setBackground(uiKit.ripple(
-                    asc ? uiKit.gradient(20, GOLD_DEEP, GOLD) : glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
-            sortPill.setTextColor(asc ? 0xFF14100a : GOLD);
-            sortPill.setTypeface(asc ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            uiKit.chipState(sortPill, asc);
         }
 
         // Build filtered list

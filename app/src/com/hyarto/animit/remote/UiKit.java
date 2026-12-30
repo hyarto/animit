@@ -153,7 +153,7 @@ final class UiKit {
     TextView pill(String text, int bg, int fg, Runnable onClick) {
         TextView x = tv(text, 12.5f, fg);
         x.setGravity(Gravity.CENTER);
-        Drawable d = (bg == ACCENT) ? gradient(20, ACCENT, ACCENT2) : rounded(bg, 20);
+        Drawable d = rounded(bg, 20);
         x.setBackground(ripple(d, 20));
         x.setPadding(dp(13), dp(7), dp(13), dp(7));
         if (onClick != null) {

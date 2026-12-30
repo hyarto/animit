@@ -31,7 +31,7 @@ import java.util.List;
  * and automatically syncs pending wishes to Box .16 when LAN reconnects.
  */
 public final class WishlistActivity extends Activity implements WishlistStore.Listener {
-    private static final int BG_DEEP = 0xFF09090f;
+    private static final int BG_DEEP = UiKit.BG;
     private static final int CARD_GLASS = 0xFF13131d;
     private static final int CARD_GLASS2 = 0xFF1b1b29;
     private static final int BORDER_SUBTLE = 0x24FFFFFF;
@@ -139,7 +139,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         titleBox.addView(subTitleTv);
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView newSeriesBtn = glassBtn("＋ 系列", CARD_GLASS2, GOLD, this::showNewSeriesDialog);
+        TextView newSeriesBtn = glassBtn("＋ 系列", CARD_GLASS2, UiKit.TEXT, this::showNewSeriesDialog);
         LinearLayout.LayoutParams nsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nsLp.rightMargin = uiKit.dp(6);
@@ -258,16 +258,15 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.topMargin = uiKit.dp(10);
 
-        priorityChip = glassBtn("🔥 插队优先", 0xFF3a2312, GOLD, () -> {
+        priorityChip = glassBtn("🔥 插队优先", CARD_GLASS2, UiKit.TEXT, () -> {
             urgentPriority = !urgentPriority;
             refreshPriorityChip();
         });
         bottomRow.addView(priorityChip);
         bottomRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
 
-        submitBtn = uiKit.pill("✨ 投入许愿池", GOLD_DEEP, 0xFF120d06, this::submitWish);
+        submitBtn = uiKit.pill("✨ 投入许愿池", UiKit.ACCENT, Color.WHITE, this::submitWish);
         submitBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        submitBtn.setBackground(uiKit.ripple(uiKit.gradient(20, GOLD_DEEP, GOLD), 20));
         bottomRow.addView(submitBtn);
         card.addView(bottomRow, bLp);
 
@@ -277,15 +276,8 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
 
     private void refreshPriorityChip() {
         if (priorityChip == null) return;
-        if (urgentPriority) {
-            priorityChip.setText("🔥 插队优先");
-            priorityChip.setTextColor(GOLD);
-            priorityChip.setBackground(uiKit.ripple(glassBox(0xFF3a2312, BORDER_GOLD, 16), 16));
-        } else {
-            priorityChip.setText("📌 常规排期");
-            priorityChip.setTextColor(UiKit.MUTED);
-            priorityChip.setBackground(uiKit.ripple(glassBox(CARD_GLASS2, BORDER_SUBTLE, 16), 16));
-        }
+        priorityChip.setText(urgentPriority ? "🔥 插队优先" : "📌 常规排期");
+        uiKit.chipState(priorityChip, urgentPriority);
     }
 
     private void submitWish() {
@@ -365,12 +357,12 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
             boolean sel = sm.id.equals(targetSeriesId);
             String lbl = sm.id.equals("salon_inbox") ? "📥 自由愿望箱" : ("📚 " + shortTitle(sm.title));
             if (sm.pendingLocal) lbl = lbl + " ☁";
-            TextView chip = uiKit.pill(lbl, sel ? GOLD_DEEP : CARD_GLASS2, sel ? 0xFF14100a : UiKit.TEXT, () -> {
+            TextView chip = uiKit.pill(lbl, CARD_GLASS2, UiKit.TEXT, () -> {
                 targetSeriesId = sm.id;
                 rebuildTargetSeriesRow();
             });
             chip.setTextSize(11.5f);
-            if (sel) chip.setBackground(uiKit.ripple(uiKit.gradient(18, GOLD_DEEP, GOLD), 18));
+            uiKit.chipState(chip, sel);
             uiKit.addChip(targetSeriesRow, chip);
         }
     }
@@ -378,25 +370,25 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private void rebuildFilterSeriesRow() {
         filterSeriesRow.removeAllViews();
         boolean allSel = filterSeriesId.isEmpty();
-        TextView allChip = uiKit.pill("全部 (" + snap.total + ")", allSel ? UiKit.ACCENT : CARD_GLASS2,
-                allSel ? Color.WHITE : UiKit.TEXT, () -> {
+        TextView allChip = uiKit.pill("全部 (" + snap.total + ")", CARD_GLASS2, UiKit.TEXT, () -> {
                     filterSeriesId = "";
                     rebuildFilterSeriesRow();
                     renderList();
                 });
         allChip.setTextSize(12f);
+        uiKit.chipState(allChip, allSel);
         uiKit.addChip(filterSeriesRow, allChip);
 
         for (WishlistStore.SeriesMeta sm : snap.series) {
             boolean sel = sm.id.equals(filterSeriesId);
             String lbl = shortTitle(sm.title) + " (" + sm.done + "/" + sm.total + ")";
-            TextView chip = uiKit.pill(lbl, sel ? UiKit.ACCENT : CARD_GLASS2,
-                    sel ? Color.WHITE : UiKit.TEXT, () -> {
+            TextView chip = uiKit.pill(lbl, CARD_GLASS2, UiKit.TEXT, () -> {
                         filterSeriesId = sm.id;
                         rebuildFilterSeriesRow();
                         renderList();
                     });
             chip.setTextSize(12f);
+            uiKit.chipState(chip, sel);
             uiKit.addChip(filterSeriesRow, chip);
         }
     }
@@ -406,9 +398,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         String[] stKeys = new String[]{STATUS_QUEUED, STATUS_DONE, STATUS_ALL};
         for (int i = 0; i < 3; i++) {
             boolean sel = stKeys[i].equals(filterStatus);
-            statusPills[i].setBackground(uiKit.ripple(
-                    sel ? uiKit.gradient(18, GOLD_DEEP, GOLD) : glassBox(CARD_GLASS2, BORDER_SUBTLE, 18), 18));
-            statusPills[i].setTextColor(sel ? 0xFF14100a : UiKit.TEXT);
+            uiKit.chipState(statusPills[i], sel);
             statusPills[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
 

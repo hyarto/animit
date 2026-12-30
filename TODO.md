@@ -33,7 +33,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Fix: new content only pulled while MainActivity resumed (ticker now in `AnimitApp.ForegroundTracker`)
 - [x] Bottom navigation shell (`BottomNav`, `Page`, `Icons`): Theater + SR Lab are pages; feed list stashed while 收藏 is open; back → 图流
 - [x] Settings as its own tab (`SettingsPage` + `SettingsKit` + `Toggle`), one accent; confirm before destructive clears
-- [ ] Unify multi-coloured chips; update snapshot harness
+- [x] One selected-chip look (`UiKit.chipState`) on feed, filter sheet, salon, wishlist, SR lab; snapshot harness covers tabs + settings
 
 ## Next: needs a real phone (ideally the Fold6)
 - [ ] `bash app/build_apk.sh` with NDK + QAIRT (only javac/aapt2/d8 verified in the sandbox)

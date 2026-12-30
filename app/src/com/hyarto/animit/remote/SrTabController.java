@@ -109,10 +109,10 @@ final class SrTabController implements LocalSrEngine.StateListener {
 
         LinearLayout modelRow = new LinearLayout(ctx);
         modelRow.setGravity(Gravity.CENTER_VERTICAL);
-        importModelBtn = uiKit.pill("📥 导入模型 (.zip/.bin)", UiKit.SURFACE2, UiKit.OK_GREEN, () -> {
+        importModelBtn = uiKit.pill("📥 导入模型 (.zip/.bin)", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (host != null) host.onImportModelsRequested();
         });
-        TextView dlModelBtn = uiKit.pill("🌐 下载模型包", UiKit.SURFACE2, UiKit.ACCENT2, () -> {
+        TextView dlModelBtn = uiKit.pill("🌐 下载模型包", UiKit.SURFACE2, UiKit.TEXT, () -> {
             try {
                 ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(LocalSrEngine.MODEL_RELEASE_URL)));
             } catch (Exception e) {
@@ -121,7 +121,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
         });
         uiKit.addChip(modelRow, importModelBtn);
         uiKit.addChip(modelRow, dlModelBtn);
-        modelRow.addView(uiKit.pill("⚡ NPU测速", UiKit.SURFACE2, UiKit.WARN_AMBER, () -> {
+        modelRow.addView(uiKit.pill("⚡ NPU测速", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (!engine.hasAllModels()) {
                 Toast.makeText(ctx, "请先导入模型包再测速", Toast.LENGTH_SHORT).show();
                 return;
@@ -437,7 +437,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
         compareBtn.setVisibility(View.VISIBLE);
         saveBtn.setVisibility(View.VISIBLE);
         compareBtn.setText(showingOriginal ? "当前: 原图 (点切 2×SR)" : "当前: 2×SR (点切原图)");
-        compareBtn.setTextColor(showingOriginal ? UiKit.WARN_AMBER : UiKit.OK_GREEN);
+        compareBtn.setTextColor(showingOriginal ? UiKit.ACCENT : UiKit.TEXT);
         previewInfoTv.setText(job.summary);
         previewInfoTv.setVisibility(View.VISIBLE);
 
@@ -489,15 +489,15 @@ final class SrTabController implements LocalSrEngine.StateListener {
     private void updateOptionChips() {
         scaleChip.setText(scale > 1.75f ? "倍率: 2×" : "倍率: 1.5×");
         colorChip.setText(colorFix ? "色彩对齐: 开" : "色彩对齐: 关");
-        colorChip.setTextColor(colorFix ? UiKit.OK_GREEN : UiKit.MUTED);
+        uiKit.chipState(colorChip, colorFix);
         autoSaveChip.setText(autoSaveGallery ? "自动存相册: 开" : "自动存相册: 关");
-        autoSaveChip.setTextColor(autoSaveGallery ? UiKit.OK_GREEN : UiKit.MUTED);
+        uiKit.chipState(autoSaveChip, autoSaveGallery);
         engineChip.setText(preferServer ? "引擎: 优先.18" : "引擎: 本地 NPU");
-        engineChip.setTextColor(preferServer ? UiKit.WARN_AMBER : UiKit.ACCENT);
+        engineChip.setTextColor(UiKit.TEXT);
         if (powerChip != null) {
             powerChip.setText(engine.getPowerChipText());
             int eff = engine.peekEffectiveCorner();
-            powerChip.setTextColor(eff == 0 ? UiKit.OK_GREEN : (eff == 2 ? UiKit.WARN_AMBER : UiKit.ACCENT2));
+            powerChip.setTextColor(eff == 2 ? UiKit.WARN_AMBER : UiKit.TEXT);
         }
     }
 
