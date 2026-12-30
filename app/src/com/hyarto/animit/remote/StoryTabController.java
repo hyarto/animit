@@ -2,11 +2,14 @@ package com.hyarto.animit.remote;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -28,8 +31,10 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -38,16 +43,21 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
- * Native Immersive Story Theater & Lyra Thinking Salon (情景小剧场 & 思维沙龙) tab + full-screen reader.
- * Talks directly to Box .16 Feed Studio (/api/stories, /api/stories/create, /api/stories/<id>, /star, DELETE)
- * and caches story WebP panels on disk + memory LRU for instant swipe flipping and offline re-reading.
+ * Native Immersive Story Theater & Lyra Thinking Salon (v2.7.0).
+ * - Downloads self-contained episode bundles (/api/stories/<id>/bundle.zip: episode.json + WebP + Lyra MP3).
+ * - Auto-plays Lyra's expressive English voice per panel via MediaPlayer (with mute/replay toggle).
+ * - Tracks watched episodes and supports 1-tap cleanup of watched/single local bundles after reading.
  */
 final class StoryTabController {
     interface Host {
@@ -73,13 +83,18 @@ final class StoryTabController {
         String framing = "";
         String speaker = "Lyra";
         String dialogue = "";
+        String speech = "";
         String mood = "warm";
         String status = "pending";
         String imageUrl = "";
+        String imageFile = "";
+        String audioUrl = "";
+        String audioFile = "";
         int width;
         int height;
         boolean srApplied;
         String srNpuMs = "";
+        double audioDurS;
     }
 
     static final class EpisodeData {
@@ -97,7 +112,12 @@ final class StoryTabController {
         int panelCount = 4;
         int readyPanels = 0;
         int srPanels = 0;
+        int audioPanels = 0;
+        boolean hasAudio = false;
         String coverUrl = "";
+        String bundleUrl = "";
+        long bundleBytes = 0;
+        boolean hfArchived = false;
         int episodeNum = 1;
         boolean starred = false;
         String backend = "";
@@ -122,27 +142,34 @@ final class StoryTabController {
     private final Haptics haptics;
     private final Handler ui;
     private final Host host;
+    private final SharedPreferences storySp;
     private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
     private final File mediaCacheDir;
+    private final File bundlesDir;
     private final LruCache<String, Bitmap> memCache;
 
     private final List<PresetInfo> presets = new ArrayList<>();
     private final List<EpisodeData> episodes = new ArrayList<>();
+    private final Set<String> watchedIds = new HashSet<>();
     private String selectedPresetId = "lyra_philosophy";
     private int selectedPanels = 4;
     private boolean shelfVisible = false;
     private boolean readerVisible = false;
     private boolean cleanView = false;
+    private boolean audioAutoPlay = true;
     private boolean creating = false;
     private boolean destroyed = false;
 
     private EpisodeData currentEp = null;
     private int currentPanelIdx = 0;
     private String currentReaderImageKey = "";
+    private String currentAudioKey = "";
+    private MediaPlayer mediaPlayer = null;
 
     // Shelf UI
     private FrameLayout shelfRoot;
     private TextView shelfSubTv;
+    private TextView clearCacheBtn;
     private LinearLayout presetRow;
     private EditText themeInput;
     private TextView panelCountChip;
@@ -160,17 +187,20 @@ final class StoryTabController {
     private TextView readerTitleTv;
     private TextView readerMetaTv;
     private TextView readerAuthorBadge;
+    private TextView readerAudioBtn;
     private TextView readerStarBtn;
     private LinearLayout bottomDock;
     private TextView speakerBadge;
     private TextView moodBadge;
     private TextView framingTv;
     private TextView dialogueTv;
+    private TextView speechTv;
     private LinearLayout takeawayBox;
     private TextView takeawayTv;
     private LinearLayout choicesBox;
     private TextView choiceBtn1;
     private TextView choiceBtn2;
+    private TextView clearThisBundleBtn;
     private TextView cleanHintTv;
 
     // Reader swipe/tap tracking
@@ -197,8 +227,15 @@ final class StoryTabController {
         this.haptics = haptics;
         this.ui = ui;
         this.host = host;
+        this.storySp = ctx.getSharedPreferences("animit_story_theater", Context.MODE_PRIVATE);
+        this.audioAutoPlay = storySp.getBoolean("audio_autoplay", true);
+        Set<String> savedWatched = storySp.getStringSet("watched_ids", null);
+        if (savedWatched != null) watchedIds.addAll(savedWatched);
+
         this.mediaCacheDir = new File(ctx.getCacheDir(), "story_media");
         if (!mediaCacheDir.exists()) mediaCacheDir.mkdirs();
+        this.bundlesDir = new File(ctx.getFilesDir(), "story_bundles");
+        if (!bundlesDir.exists()) bundlesDir.mkdirs();
 
         int maxKb = (int) Math.min(28 * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L);
         this.memCache = new LruCache<String, Bitmap>(Math.max(8 * 1024, maxKb)) {
@@ -241,17 +278,297 @@ final class StoryTabController {
         shelfVisible = visible;
         if (shelfRoot != null) shelfRoot.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (visible) {
+            updateClearCacheButton();
             refreshEpisodes(false);
         } else {
             ui.removeCallbacks(pollTick);
         }
     }
 
+    void onPause() {
+        stopAudio();
+    }
+
     void shutdown() {
         destroyed = true;
+        stopAudio();
         ui.removeCallbacks(pollTick);
         ioPool.shutdownNow();
         memCache.evictAll();
+    }
+
+    // --------------------------------------------------------- Bundle Storage Helpers
+    private File bundleDirFor(String epId) {
+        return new File(bundlesDir, epId);
+    }
+
+    private boolean isBundleCached(String epId) {
+        if (TextUtils.isEmpty(epId)) return false;
+        File dir = bundleDirFor(epId);
+        return new File(dir, ".ready").isFile() && new File(dir, "episode.json").isFile();
+    }
+
+    private long bundleDirBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        long total = 0;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) total += bundleDirBytes(f);
+                else total += f.length();
+            }
+        }
+        return total;
+    }
+
+    private long totalCachedBundleBytes() {
+        return bundleDirBytes(bundlesDir) + bundleDirBytes(mediaCacheDir);
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        f.delete();
+    }
+
+    private void markWatched(String epId) {
+        if (TextUtils.isEmpty(epId)) return;
+        if (watchedIds.add(epId)) {
+            storySp.edit().putStringSet("watched_ids", new HashSet<>(watchedIds)).apply();
+            updateClearCacheButton();
+        }
+    }
+
+    private boolean clearSingleBundle(String epId) {
+        if (TextUtils.isEmpty(epId)) return false;
+        File dir = bundleDirFor(epId);
+        long freed = bundleDirBytes(dir);
+        deleteRecursive(dir);
+        memCache.evictAll();
+        updateClearCacheButton();
+        rebuildEpisodeGrid();
+        return freed > 0;
+    }
+
+    private void onClearCacheClicked() {
+        File[] dirs = bundlesDir.listFiles();
+        List<File> watchedBundles = new ArrayList<>();
+        List<File> allBundles = new ArrayList<>();
+        long watchedBytes = 0;
+        long allBytes = 0;
+        if (dirs != null) {
+            for (File d : dirs) {
+                if (!d.isDirectory()) continue;
+                long sz = bundleDirBytes(d);
+                allBundles.add(d);
+                allBytes += sz;
+                if (watchedIds.contains(d.getName())) {
+                    watchedBundles.add(d);
+                    watchedBytes += sz;
+                }
+            }
+        }
+        long coverBytes = bundleDirBytes(mediaCacheDir);
+        if (!watchedBundles.isEmpty()) {
+            for (File d : watchedBundles) deleteRecursive(d);
+            memCache.evictAll();
+            if (haptics != null) haptics.confirmDone();
+            Toast.makeText(ctx, String.format(Locale.US, "已清理 %d 集已看缓存（释放 %.1f MB）",
+                    watchedBundles.size(), watchedBytes / 1048576.0), Toast.LENGTH_SHORT).show();
+            updateClearCacheButton();
+            rebuildEpisodeGrid();
+            return;
+        }
+        if (allBytes + coverBytes <= 0) {
+            Toast.makeText(ctx, "手机本地暂无剧场缓存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(ctx)
+                .setTitle("清理全部小剧场本地缓存？")
+                .setMessage(String.format(Locale.US, "当前已缓存 %d 集（共 %.1f MB）。清理后仅删除手机副本，盒子与 HF 归档不受影响。",
+                        allBundles.size(), (allBytes + coverBytes) / 1048576.0))
+                .setPositiveButton("全部清理", (dlg, w) -> {
+                    for (File d : allBundles) deleteRecursive(d);
+                    deleteRecursive(mediaCacheDir);
+                    mediaCacheDir.mkdirs();
+                    memCache.evictAll();
+                    if (haptics != null) haptics.confirmDone();
+                    Toast.makeText(ctx, "已清空全部本地剧场缓存", Toast.LENGTH_SHORT).show();
+                    updateClearCacheButton();
+                    rebuildEpisodeGrid();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void updateClearCacheButton() {
+        if (clearCacheBtn == null) return;
+        File[] dirs = bundlesDir.listFiles();
+        int watchedCnt = 0;
+        long watchedBytes = 0;
+        long totalBytes = bundleDirBytes(mediaCacheDir);
+        if (dirs != null) {
+            for (File d : dirs) {
+                if (!d.isDirectory()) continue;
+                long sz = bundleDirBytes(d);
+                totalBytes += sz;
+                if (watchedIds.contains(d.getName())) {
+                    watchedCnt++;
+                    watchedBytes += sz;
+                }
+            }
+        }
+        if (watchedCnt > 0) {
+            clearCacheBtn.setVisibility(View.VISIBLE);
+            clearCacheBtn.setText(String.format(Locale.US, "🧹 清已看 (%.1fM)", watchedBytes / 1048576.0));
+            clearCacheBtn.setBackground(uiKit.ripple(uiKit.rounded(0xFF7c2d12, 20), 20));
+            clearCacheBtn.setTextColor(0xFFfde68a);
+        } else if (totalBytes > 256 * 1024) {
+            clearCacheBtn.setVisibility(View.VISIBLE);
+            clearCacheBtn.setText(String.format(Locale.US, "🧹 缓存 %.1fM", totalBytes / 1048576.0));
+            clearCacheBtn.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE2, 20), 20));
+            clearCacheBtn.setTextColor(UiKit.MUTED);
+        } else {
+            clearCacheBtn.setVisibility(View.GONE);
+        }
+    }
+
+    // --------------------------------------------------------- Audio Playback
+    private void stopAudio() {
+        currentAudioKey = "";
+        if (mediaPlayer != null) {
+            try {
+                if (mediaPlayer.isPlaying()) mediaPlayer.stop();
+            } catch (Throwable ignored) {
+            }
+            try {
+                mediaPlayer.release();
+            } catch (Throwable ignored) {
+            }
+            mediaPlayer = null;
+        }
+    }
+
+    private void playAudioFile(File file, String key) {
+        if (destroyed || !readerVisible || file == null || !file.isFile() || file.length() < 128) return;
+        stopAudio();
+        currentAudioKey = key;
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            mp.setDataSource(file.getAbsolutePath());
+            mp.setOnCompletionListener(m -> {
+                if (mediaPlayer == m) {
+                    try { m.release(); } catch (Throwable ignored) {}
+                    mediaPlayer = null;
+                }
+            });
+            mp.setOnErrorListener((m, what, extra) -> {
+                if (mediaPlayer == m) {
+                    try { m.release(); } catch (Throwable ignored) {}
+                    mediaPlayer = null;
+                }
+                return true;
+            });
+            mp.prepare();
+            mp.start();
+            mediaPlayer = mp;
+        } catch (Throwable ignored) {
+            stopAudio();
+        }
+    }
+
+    private void maybePlayPanelAudio(EpisodeData ep, PanelData p, boolean forcePlay) {
+        if (ep == null || p == null) {
+            stopAudio();
+            return;
+        }
+        if (!forcePlay && !audioAutoPlay) {
+            stopAudio();
+            return;
+        }
+        File localAudio = resolveLocalPanelAudio(ep.id, p);
+        String key = ep.id + ":" + p.idx + ":" + (!TextUtils.isEmpty(p.audioFile) ? p.audioFile : p.audioUrl);
+        if (!forcePlay && key.equals(currentAudioKey)) return;
+
+        if (localAudio != null && localAudio.isFile() && localAudio.length() >= 128) {
+            playAudioFile(localAudio, key);
+            return;
+        }
+        if (TextUtils.isEmpty(p.audioUrl)) {
+            stopAudio();
+            return;
+        }
+        // Fallback: fetch single audio file to cache if not bundled yet
+        final String url = p.audioUrl;
+        final String epId = ep.id;
+        final int pIdx = p.idx;
+        ioPool.execute(() -> {
+            try {
+                File f = cacheFileFor(url);
+                if (!f.isFile() || f.length() < 128) {
+                    String full = url.startsWith("http") ? url : (prefs.getServerUrl() + url);
+                    byte[] raw = httpGetBytes(full, 15000);
+                    if (raw != null && raw.length >= 128) {
+                        File tmp = new File(mediaCacheDir, f.getName() + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                            fos.write(raw);
+                        }
+                        tmp.renameTo(f);
+                    }
+                }
+                if (f.isFile() && f.length() >= 128) {
+                    ui.post(() -> {
+                        if (!destroyed && readerVisible && currentEp != null
+                                && epId.equals(currentEp.id)
+                                && currentPanelIdx < currentEp.panels.size()
+                                && currentEp.panels.get(currentPanelIdx).idx == pIdx
+                                && (forcePlay || audioAutoPlay)) {
+                            playAudioFile(f, key);
+                        }
+                    });
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private File resolveLocalPanelImage(String epId, PanelData p) {
+        if (TextUtils.isEmpty(epId) || p == null) return null;
+        File dir = bundleDirFor(epId);
+        if (!TextUtils.isEmpty(p.imageFile)) {
+            File f = new File(dir, p.imageFile);
+            if (f.isFile()) return f;
+        }
+        if (!TextUtils.isEmpty(p.imageUrl)) {
+            String base = p.imageUrl.substring(p.imageUrl.lastIndexOf('/') + 1);
+            File f = new File(dir, base);
+            if (f.isFile()) return f;
+        }
+        return null;
+    }
+
+    private File resolveLocalPanelAudio(String epId, PanelData p) {
+        if (TextUtils.isEmpty(epId) || p == null) return null;
+        File dir = bundleDirFor(epId);
+        if (!TextUtils.isEmpty(p.audioFile)) {
+            File f = new File(dir, p.audioFile);
+            if (f.isFile()) return f;
+        }
+        if (!TextUtils.isEmpty(p.audioUrl)) {
+            String base = p.audioUrl.substring(p.audioUrl.lastIndexOf('/') + 1);
+            File f = new File(dir, base);
+            if (f.isFile()) return f;
+        }
+        return null;
     }
 
     // --------------------------------------------------------- Shelf View
@@ -276,11 +593,19 @@ final class StoryTabController {
         TextView hdr = uiKit.tv("Lyra 思维沙龙 & 情景小剧场", 16.5f, UiKit.TEXT);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(hdr);
-        shelfSubTv = uiKit.tv("哲学 · 文学 · 冷知识 · 视觉微剧场（VIP 0.75B 超分直出）", 11.5f, UiKit.MUTED);
+        shelfSubTv = uiKit.tv("哲学 · 文学 · 冷知识 · Lyra 语音伴读（整集打包离线看）", 11.5f, UiKit.MUTED);
         titleCol.addView(shelfSubTv);
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView refBtn = uiKit.pill("↻ 刷新", UiKit.SURFACE2, UiKit.TEXT, () -> refreshEpisodes(false));
+        clearCacheBtn = uiKit.pill("🧹 清已看", UiKit.SURFACE2, UiKit.MUTED, this::onClearCacheClicked);
+        clearCacheBtn.setTextSize(11.5f);
+        clearCacheBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ccLp.rightMargin = uiKit.dp(6);
+        topBar.addView(clearCacheBtn, ccLp);
+
+        TextView refBtn = uiKit.pill("↻", UiKit.SURFACE2, UiKit.TEXT, () -> refreshEpisodes(false));
         topBar.addView(refBtn);
         col.addView(topBar);
 
@@ -344,7 +669,7 @@ final class StoryTabController {
         col.addView(composer, compLp);
 
         // Shelf section header
-        TextView listHdr = uiKit.tv("剧场架 · 点击进入全屏沉浸阅读（长按收藏/删除）", 12f, UiKit.MUTED);
+        TextView listHdr = uiKit.tv("剧场架 · 点击下载整集 Bundle 并沉浸观看（长按清缓存/收藏/删除）", 11.5f, UiKit.MUTED);
         listHdr.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
         col.addView(listHdr);
 
@@ -440,7 +765,13 @@ final class StoryTabController {
         card.addView(cover, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        if (!TextUtils.isEmpty(ep.coverUrl)) {
+        // Prefer local bundle cover if cached
+        File localCover = new File(bundleDirFor(ep.id), "panel_01.webp");
+        if (localCover.isFile()) {
+            loadLocalBitmapAsync(localCover, Math.max(360, cardW), bmp -> {
+                if (bmp != null) cover.setImageBitmap(bmp);
+            });
+        } else if (!TextUtils.isEmpty(ep.coverUrl)) {
             loadStoryImageAsync(ep.coverUrl, Math.max(360, cardW), bmp -> {
                 if (bmp != null) cover.setImageBitmap(bmp);
             });
@@ -457,7 +788,7 @@ final class StoryTabController {
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x00000000, 0x77090910, 0xEE090910}));
         FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (int) (cardH * 0.56f), Gravity.BOTTOM);
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) (cardH * 0.58f), Gravity.BOTTOM);
         card.addView(scrim, slp);
 
         // Top badges row
@@ -478,17 +809,26 @@ final class StoryTabController {
 
         topBadges.addView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1));
 
+        boolean cached = isBundleCached(ep.id);
+        boolean watched = watchedIds.contains(ep.id);
         if (ep.isActive()) {
             TextView st = uiKit.tv(ep.readyPanels + "/" + ep.panelCount, 10f, 0xFF111118);
             st.setTypeface(Typeface.DEFAULT_BOLD);
             st.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
             st.setBackground(uiKit.rounded(UiKit.WARN_AMBER, 10));
             topBadges.addView(st);
-        } else if (ep.starred) {
-            TextView st = uiKit.tv("★", 12f, UiKit.WARN_AMBER);
-            st.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
-            st.setBackground(uiKit.rounded(0xAA101018, 10));
-            topBadges.addView(st);
+        } else {
+            StringBuilder rb = new StringBuilder();
+            if (ep.hasAudio) rb.append("🎙");
+            if (cached) rb.append(rb.length() > 0 ? " ⬇" : "⬇");
+            if (watched) rb.append(rb.length() > 0 ? " ✓" : "✓");
+            if (ep.starred) rb.append(rb.length() > 0 ? " ★" : "★");
+            if (rb.length() > 0) {
+                TextView st = uiKit.tv(rb.toString(), 10f, ep.starred ? UiKit.WARN_AMBER : UiKit.OK_GREEN);
+                st.setPadding(uiKit.dp(6), uiKit.dp(2), uiKit.dp(6), uiKit.dp(2));
+                st.setBackground(uiKit.rounded(0xBB101018, 10));
+                topBadges.addView(st);
+            }
         }
         card.addView(topBadges, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -510,11 +850,15 @@ final class StoryTabController {
         } else if ("error".equals(ep.status)) {
             sub = "⚠ " + (!TextUtils.isEmpty(ep.error) ? ep.error : "生成失败");
         } else {
-            sub = (ep.episodeNum > 1 ? ("第" + ep.episodeNum + "话 · ") : "")
-                    + ep.readyPanels + "格"
-                    + (ep.srPanels > 0 ? " · 0.75B SR" : "");
+            String szTag = cached
+                    ? String.format(Locale.US, " · 离线 %.1fM", bundleDirBytes(bundleDirFor(ep.id)) / 1048576.0)
+                    : (ep.bundleBytes > 0 ? String.format(Locale.US, " · %.1fM", ep.bundleBytes / 1048576.0) : "");
+            sub = ep.readyPanels + "格"
+                    + (ep.hasAudio ? " · 有声" : "")
+                    + (ep.hfArchived ? " · ☁" : "")
+                    + szTag;
         }
-        TextView metaTv = uiKit.tv(sub, 10.5f, ep.isActive() ? UiKit.WARN_AMBER : 0xFFc4c4d8);
+        TextView metaTv = uiKit.tv(sub, 10.5f, ep.isActive() ? UiKit.WARN_AMBER : (cached ? UiKit.OK_GREEN : 0xFFc4c4d8));
         metaTv.setMaxLines(1);
         metaTv.setEllipsize(TextUtils.TruncateAt.END);
         metaTv.setPadding(0, uiKit.dp(3), 0, 0);
@@ -533,7 +877,7 @@ final class StoryTabController {
 
         card.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
-            openReader(ep.id);
+            openReaderWithBundle(ep);
         });
         card.setOnLongClickListener(v -> {
             if (haptics != null) haptics.tick(v);
@@ -544,17 +888,37 @@ final class StoryTabController {
     }
 
     private void showEpisodeActionMenu(EpisodeData ep) {
-        String starLabel = ep.starred ? "☆ 取消收藏" : "★ 收藏这集";
-        String[] items = new String[]{starLabel, "🗑 删除这集"};
+        boolean cached = isBundleCached(ep.id);
+        List<String> opts = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+
+        if (cached) {
+            long sz = bundleDirBytes(bundleDirFor(ep.id));
+            opts.add(String.format(Locale.US, "🧹 清理本集本地缓存 (%.1f MB)", sz / 1048576.0));
+            acts.add(() -> {
+                clearSingleBundle(ep.id);
+                if (haptics != null) haptics.confirmDone();
+                Toast.makeText(ctx, "已清理本集手机缓存（盒子/HF 完好保留）", Toast.LENGTH_SHORT).show();
+            });
+            opts.add("↻ 重新下载整集 Bundle");
+            acts.add(() -> {
+                clearSingleBundle(ep.id);
+                openReaderWithBundle(ep);
+            });
+        } else if (!ep.isActive() && !TextUtils.isEmpty(ep.bundleUrl)) {
+            opts.add("⬇ 下载整集 Bundle 离线看");
+            acts.add(() -> openReaderWithBundle(ep));
+        }
+
+        opts.add(ep.starred ? "☆ 取消收藏" : "★ 收藏这集");
+        acts.add(() -> toggleEpisodeStar(ep.id, !ep.starred, null));
+
+        opts.add("🗑 从服务器彻底删除");
+        acts.add(() -> deleteEpisodeAsync(ep.id));
+
         new AlertDialog.Builder(ctx)
                 .setTitle(ep.title)
-                .setItems(items, (d, which) -> {
-                    if (which == 0) {
-                        toggleEpisodeStar(ep.id, !ep.starred, null);
-                    } else if (which == 1) {
-                        deleteEpisodeAsync(ep.id);
-                    }
-                })
+                .setItems(opts.toArray(new String[0]), (d, which) -> acts.get(which).run())
                 .show();
     }
 
@@ -635,6 +999,21 @@ final class StoryTabController {
         titleWrap.addView(readerMetaTv);
         hdrRow.addView(titleWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
+        readerAudioBtn = uiKit.pill(audioAutoPlay ? "🔊" : "🔇", 0x99181826, Color.WHITE, () -> {
+            audioAutoPlay = !audioAutoPlay;
+            storySp.edit().putBoolean("audio_autoplay", audioAutoPlay).apply();
+            readerAudioBtn.setText(audioAutoPlay ? "🔊" : "🔇");
+            if (!audioAutoPlay) {
+                stopAudio();
+            } else if (currentEp != null && currentPanelIdx < currentEp.panels.size()) {
+                maybePlayPanelAudio(currentEp, currentEp.panels.get(currentPanelIdx), true);
+            }
+        });
+        LinearLayout.LayoutParams auLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        auLp.leftMargin = uiKit.dp(6);
+        hdrRow.addView(readerAudioBtn, auLp);
+
         readerStarBtn = uiKit.pill("☆", 0x99181826, Color.WHITE, () -> {
             if (currentEp != null) {
                 toggleEpisodeStar(currentEp.id, !currentEp.starred, readerStarBtn);
@@ -642,7 +1021,7 @@ final class StoryTabController {
         });
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.leftMargin = uiKit.dp(8);
+        stLp.leftMargin = uiKit.dp(6);
         hdrRow.addView(readerStarBtn, stLp);
         topHud.addView(hdrRow);
 
@@ -660,7 +1039,7 @@ final class StoryTabController {
         chLp.bottomMargin = uiKit.dp(18);
         readerRoot.addView(cleanHintTv, chLp);
 
-        // Bottom cinema frosted subtitle + takeaway + choices dock
+        // Bottom cinema frosted subtitle + speech + takeaway + choices + clear dock
         bottomDock = new LinearLayout(ctx);
         bottomDock.setOrientation(LinearLayout.VERTICAL);
         bottomDock.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -674,18 +1053,24 @@ final class StoryTabController {
         subCard.setBackground(cardBg);
         subCard.setPadding(uiKit.dp(15), uiKit.dp(13), uiKit.dp(15), uiKit.dp(14));
 
-        // Speaker + mood + framing row
+        // Speaker + mood + framing row (tap speaker badge to replay voice!)
         LinearLayout spRow = new LinearLayout(ctx);
         spRow.setGravity(Gravity.CENTER_VERTICAL);
         spRow.setPadding(0, 0, 0, uiKit.dp(8));
 
-        speakerBadge = uiKit.tv("Lyra", 12f, Color.WHITE);
+        speakerBadge = uiKit.tv("Lyra 🔊", 12f, Color.WHITE);
         speakerBadge.setTypeface(Typeface.DEFAULT_BOLD);
         speakerBadge.setPadding(uiKit.dp(10), uiKit.dp(3), uiKit.dp(10), uiKit.dp(3));
-        speakerBadge.setBackground(uiKit.gradient(12, UiKit.ACCENT, UiKit.ACCENT2));
+        speakerBadge.setBackground(uiKit.ripple(uiKit.gradient(12, UiKit.ACCENT, UiKit.ACCENT2), 12));
+        speakerBadge.setOnClickListener(v -> {
+            if (haptics != null) haptics.tick(v);
+            if (currentEp != null && currentPanelIdx < currentEp.panels.size()) {
+                maybePlayPanelAudio(currentEp, currentEp.panels.get(currentPanelIdx), true);
+            }
+        });
         spRow.addView(speakerBadge);
 
-        moodBadge = uiKit.tv("warm", 10.5f, 0xFFd8d6f0);
+        moodBadge = uiKit.tv("温柔", 10.5f, 0xFFd8d6f0);
         moodBadge.setPadding(uiKit.dp(8), uiKit.dp(3), uiKit.dp(8), uiKit.dp(3));
         moodBadge.setBackground(uiKit.rounded(0xFF262638, 10));
         LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
@@ -704,6 +1089,13 @@ final class StoryTabController {
         dialogueTv.setLineSpacing(uiKit.dp(4), 1.0f);
         subCard.addView(dialogueTv);
 
+        speechTv = uiKit.tv("", 11.5f, 0xFFc4b5fd);
+        speechTv.setTypeface(null, Typeface.ITALIC);
+        speechTv.setLineSpacing(uiKit.dp(2), 1.0f);
+        speechTv.setPadding(0, uiKit.dp(5), 0, 0);
+        speechTv.setVisibility(View.GONE);
+        subCard.addView(speechTv);
+
         // Takeaway card ("💡 今日一念", shown on final panel)
         takeawayBox = new LinearLayout(ctx);
         takeawayBox.setOrientation(LinearLayout.VERTICAL);
@@ -721,10 +1113,10 @@ final class StoryTabController {
         takeawayBox.addView(takeawayTv);
         LinearLayout.LayoutParams tkLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tkLp.topMargin = uiKit.dp(11);
+        tkLp.topMargin = uiKit.dp(10);
         subCard.addView(takeawayBox, tkLp);
 
-        // Sequel branch choices (shown on final panel)
+        // Sequel branch choices + clear bundle button (shown on final panel)
         choicesBox = new LinearLayout(ctx);
         choicesBox.setOrientation(LinearLayout.VERTICAL);
         choicesBox.setVisibility(View.GONE);
@@ -736,13 +1128,28 @@ final class StoryTabController {
         choiceBtn2 = buildChoiceButton();
         LinearLayout.LayoutParams c1Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        c1Lp.bottomMargin = uiKit.dp(7);
+        c1Lp.bottomMargin = uiKit.dp(6);
         choicesBox.addView(choiceBtn1, c1Lp);
         choicesBox.addView(choiceBtn2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        clearThisBundleBtn = uiKit.pill("🧹 看完清理本集手机缓存", 0xFF3b1d14, 0xFFfde68a, () -> {
+            if (currentEp == null) return;
+            String eid = currentEp.id;
+            closeReader();
+            clearSingleBundle(eid);
+            if (haptics != null) haptics.confirmDone();
+            Toast.makeText(ctx, "已清理本集本地缓存，盒子与 HF 归档仍完整保留", Toast.LENGTH_SHORT).show();
+        });
+        clearThisBundleBtn.setTextSize(12f);
+        clearThisBundleBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams clbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clbLp.topMargin = uiKit.dp(8);
+        choicesBox.addView(clearThisBundleBtn, clbLp);
         subCard.addView(choicesBox);
 
-        // Navigation hint strip at bottom of dock
+        // Navigation strip at bottom of dock
         LinearLayout navStrip = new LinearLayout(ctx);
         navStrip.setGravity(Gravity.CENTER_VERTICAL);
         navStrip.setPadding(0, uiKit.dp(10), 0, 0);
@@ -768,8 +1175,8 @@ final class StoryTabController {
     }
 
     private TextView buildChoiceButton() {
-        TextView tv = uiKit.tv("", 13f, Color.WHITE);
-        tv.setPadding(uiKit.dp(12), uiKit.dp(9), uiKit.dp(12), uiKit.dp(9));
+        TextView tv = uiKit.tv("", 12.5f, Color.WHITE);
+        tv.setPadding(uiKit.dp(12), uiKit.dp(8), uiKit.dp(12), uiKit.dp(8));
         GradientDrawable bg = uiKit.rounded(0xFF242438, 12);
         bg.setStroke(uiKit.dp(1), 0x558f7bff);
         tv.setBackground(uiKit.ripple(bg, 12));
@@ -854,11 +1261,14 @@ final class StoryTabController {
         }
     }
 
-    void openReader(String epId) {
+    private void openReaderWithBundle(EpisodeData epSummary) {
+        if (epSummary == null) return;
         readerVisible = true;
         cleanView = false;
         currentPanelIdx = 0;
         currentReaderImageKey = "";
+        stopAudio();
+
         if (topHud != null) {
             topHud.setVisibility(View.VISIBLE);
             topHud.setAlpha(1f);
@@ -869,25 +1279,119 @@ final class StoryTabController {
         }
         if (cleanHintTv != null) cleanHintTv.setVisibility(View.GONE);
 
-        // Pre-populate header from summary list immediately
-        for (EpisodeData e : episodes) {
-            if (e.id.equals(epId)) {
-                currentEp = e;
-                break;
-            }
-        }
+        currentEp = epSummary;
         if (readerRoot != null) {
             readerRoot.setAlpha(0f);
             readerRoot.setVisibility(View.VISIBLE);
             readerRoot.animate().alpha(1f).setDuration(180).setInterpolator(UiKit.EASE_OUT).start();
         }
+
+        // Case 1: Already cached as offline bundle -> instant open!
+        if (isBundleCached(epSummary.id)) {
+            EpisodeData localEp = readBundledEpisode(epSummary.id);
+            if (localEp != null && !localEp.panels.isEmpty()) {
+                // Keep latest starred status from server list if newer
+                localEp.starred = epSummary.starred;
+                currentEp = localEp;
+                renderCurrentPanel(false);
+                return;
+            }
+        }
+
+        // Case 2: Still generating on server -> open live progress view
+        if (epSummary.isActive() || TextUtils.isEmpty(epSummary.bundleUrl)) {
+            renderCurrentPanel(false);
+            loadEpisodeDetailAsync(epSummary.id, true);
+            return;
+        }
+
+        // Case 3: Ready episode -> download 1-shot bundle.zip (~1.2MB) and unpack locally!
         renderCurrentPanel(false);
-        loadEpisodeDetailAsync(epId, true);
+        if (readerImagePlaceholder != null) {
+            readerImagePlaceholder.setVisibility(View.VISIBLE);
+            readerImagePlaceholder.setText("⬇ 正在打包下载整集 Bundle（高清图 + Lyra 语音）…");
+        }
+        downloadAndUnpackBundleAsync(epSummary.id, epSummary.bundleUrl);
+    }
+
+    private EpisodeData readBundledEpisode(String epId) {
+        try {
+            File mf = new File(bundleDirFor(epId), "episode.json");
+            if (!mf.isFile()) return null;
+            byte[] raw = readFileBytes(mf);
+            return parseEpisode(new JSONObject(new String(raw, StandardCharsets.UTF_8)));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void downloadAndUnpackBundleAsync(String epId, String bundleUrl) {
+        ioPool.execute(() -> {
+            File tmpDir = new File(bundlesDir, epId + ".tmp");
+            File dstDir = bundleDirFor(epId);
+            try {
+                deleteRecursive(tmpDir);
+                tmpDir.mkdirs();
+                String fullUrl = bundleUrl.startsWith("http") ? bundleUrl : (prefs.getServerUrl() + bundleUrl);
+                HttpURLConnection conn = (HttpURLConnection) new URL(fullUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(60000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    conn.disconnect();
+                    throw new RuntimeException("Bundle HTTP " + code);
+                }
+                try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(conn.getInputStream()))) {
+                    ZipEntry entry;
+                    byte[] buf = new byte[16384];
+                    while ((entry = zis.getNextEntry()) != null) {
+                        String name = new File(entry.getName()).getName();
+                        if (name.isEmpty() || name.startsWith(".")) {
+                            zis.closeEntry();
+                            continue;
+                        }
+                        File out = new File(tmpDir, name);
+                        try (FileOutputStream fos = new FileOutputStream(out)) {
+                            int r;
+                            while ((r = zis.read(buf)) != -1) fos.write(buf, 0, r);
+                        }
+                        zis.closeEntry();
+                    }
+                }
+                conn.disconnect();
+                new File(tmpDir, ".ready").createNewFile();
+                deleteRecursive(dstDir);
+                if (!tmpDir.renameTo(dstDir)) {
+                    throw new RuntimeException("rename bundle dir failed");
+                }
+                EpisodeData unpacked = readBundledEpisode(epId);
+                ui.post(() -> {
+                    if (destroyed) return;
+                    updateClearCacheButton();
+                    rebuildEpisodeGrid();
+                    if (readerVisible && currentEp != null && epId.equals(currentEp.id) && unpacked != null) {
+                        unpacked.starred = currentEp.starred;
+                        currentEp = unpacked;
+                        renderCurrentPanel(false);
+                    }
+                });
+            } catch (Exception e) {
+                deleteRecursive(tmpDir);
+                // Graceful fallback to streaming detail if bundle endpoint failed
+                ui.post(() -> {
+                    if (!destroyed && readerVisible && currentEp != null && epId.equals(currentEp.id)) {
+                        loadEpisodeDetailAsync(epId, true);
+                    }
+                });
+            }
+        });
     }
 
     void closeReader() {
         if (!readerVisible) return;
         readerVisible = false;
+        stopAudio();
         if (readerRoot != null) {
             readerRoot.animate().cancel();
             readerRoot.animate().alpha(0f).setDuration(150).setInterpolator(UiKit.EASE_IN)
@@ -895,6 +1399,8 @@ final class StoryTabController {
                         if (!readerVisible) readerRoot.setVisibility(View.GONE);
                     }).start();
         }
+        updateClearCacheButton();
+        rebuildEpisodeGrid();
     }
 
     private void stepPanel(int delta) {
@@ -906,7 +1412,7 @@ final class StoryTabController {
         }
         if (next >= currentEp.panels.size()) {
             if (haptics != null) haptics.paperSnapBack();
-            Toast.makeText(ctx, "已经是本集最后一格啦 · 可选下方分支续拍", Toast.LENGTH_SHORT).show();
+            Toast.makeText(ctx, "已经是本集最后一格啦 · 可选下方分支或清理本集缓存", Toast.LENGTH_SHORT).show();
             return;
         }
         currentPanelIdx = next;
@@ -920,6 +1426,7 @@ final class StoryTabController {
 
         readerTitleTv.setText(ep.title);
         readerAuthorBadge.setVisibility(ep.isLyraAuthored() ? View.VISIBLE : View.GONE);
+        readerAudioBtn.setText(audioAutoPlay ? "🔊" : "🔇");
         readerStarBtn.setText(ep.starred ? "★" : "☆");
         readerStarBtn.setTextColor(ep.starred ? UiKit.WARN_AMBER : Color.WHITE);
 
@@ -939,14 +1446,14 @@ final class StoryTabController {
         if (ep.panels.isEmpty()) {
             readerMetaTv.setText(ep.isActive()
                     ? (!TextUtils.isEmpty(ep.stageDetail) ? ep.stageDetail : "剧本与画面制作中…")
-                    : ("error".equals(ep.status) ? ("出错: " + ep.error) : "正在拉取分镜…"));
+                    : ("error".equals(ep.status) ? ("出错: " + ep.error) : "正在准备整集资源…"));
             readerImage.setImageDrawable(null);
             readerImagePlaceholder.setVisibility(View.VISIBLE);
-            readerImagePlaceholder.setText(ep.isActive() ? "✨ " + ep.stageDetail : "正在读取分镜数据…");
             speakerBadge.setText("Lyra");
             moodBadge.setText(ep.status);
             framingTv.setText("");
-            dialogueTv.setText(!TextUtils.isEmpty(ep.summary) ? ep.summary : "请稍候，画面正在 0.75B NPU 超分通道冲印中…");
+            dialogueTv.setText(!TextUtils.isEmpty(ep.summary) ? ep.summary : "请稍候…");
+            speechTv.setVisibility(View.GONE);
             takeawayBox.setVisibility(View.GONE);
             choicesBox.setVisibility(View.GONE);
             return;
@@ -954,19 +1461,31 @@ final class StoryTabController {
 
         if (currentPanelIdx >= ep.panels.size()) currentPanelIdx = ep.panels.size() - 1;
         PanelData p = ep.panels.get(currentPanelIdx);
+        boolean isLast = (currentPanelIdx == ep.panels.size() - 1);
+        if (isLast && !ep.isActive()) {
+            markWatched(ep.id);
+        }
 
+        boolean localBundled = isBundleCached(ep.id);
         String srTag = p.srApplied
-                ? ("VIP 0.75B SR" + (p.width > 0 ? (" · " + p.width + "×" + p.height) : ""))
+                ? ("0.75B SR" + (p.width > 0 ? (" · " + p.width + "×" + p.height) : ""))
                 : ("ready".equals(p.status) ? (p.width + "×" + p.height) : "冲印中…");
-        String authorTag = (!TextUtils.isEmpty(ep.author) && !ep.isLyraAuthored()) ? (" · " + ep.author) : "";
-        readerMetaTv.setText("第 " + (currentPanelIdx + 1) + " / " + ep.panels.size() + " 格 · " + srTag + authorTag);
+        String bundleTag = localBundled ? " · 离线包" : "";
+        readerMetaTv.setText("第 " + (currentPanelIdx + 1) + "/" + ep.panels.size() + " 格 · " + srTag + bundleTag);
 
-        speakerBadge.setText(!TextUtils.isEmpty(p.speaker) ? p.speaker : "Lyra");
+        boolean hasPanelAudio = !TextUtils.isEmpty(p.audioUrl) || !TextUtils.isEmpty(p.audioFile);
+        speakerBadge.setText((!TextUtils.isEmpty(p.speaker) ? p.speaker : "Lyra") + (hasPanelAudio ? " 🔊" : ""));
         moodBadge.setText(moodLabel(p.mood));
         framingTv.setText(p.framing);
         dialogueTv.setText(!TextUtils.isEmpty(p.dialogue) ? p.dialogue : "……");
 
-        boolean isLast = (currentPanelIdx == ep.panels.size() - 1);
+        if (!TextUtils.isEmpty(p.speech)) {
+            speechTv.setText(p.speech);
+            speechTv.setVisibility(View.VISIBLE);
+        } else {
+            speechTv.setVisibility(View.GONE);
+        }
+
         if (isLast && !TextUtils.isEmpty(ep.takeaway)) {
             takeawayBox.setVisibility(View.VISIBLE);
             takeawayTv.setText(ep.takeaway);
@@ -974,16 +1493,20 @@ final class StoryTabController {
             takeawayBox.setVisibility(View.GONE);
         }
 
-        if (isLast && !ep.choices.isEmpty() && !ep.isActive()) {
+        if (isLast && !ep.isActive()) {
             choicesBox.setVisibility(View.VISIBLE);
-            String c1 = ep.choices.get(0);
-            choiceBtn1.setText("① " + c1);
-            choiceBtn1.setVisibility(View.VISIBLE);
-            choiceBtn1.setOnClickListener(v -> {
-                if (haptics != null) haptics.tick(v);
-                closeReader();
-                createNewEpisode(ep.id, c1);
-            });
+            if (!ep.choices.isEmpty()) {
+                String c1 = ep.choices.get(0);
+                choiceBtn1.setText("① " + c1);
+                choiceBtn1.setVisibility(View.VISIBLE);
+                choiceBtn1.setOnClickListener(v -> {
+                    if (haptics != null) haptics.tick(v);
+                    closeReader();
+                    createNewEpisode(ep.id, c1);
+                });
+            } else {
+                choiceBtn1.setVisibility(View.GONE);
+            }
             if (ep.choices.size() > 1) {
                 String c2 = ep.choices.get(1);
                 choiceBtn2.setText("② " + c2);
@@ -996,12 +1519,38 @@ final class StoryTabController {
             } else {
                 choiceBtn2.setVisibility(View.GONE);
             }
+            if (localBundled) {
+                long sz = bundleDirBytes(bundleDirFor(ep.id));
+                clearThisBundleBtn.setText(String.format(Locale.US, "🧹 看完清理本集手机缓存 (%.1f MB)", sz / 1048576.0));
+                clearThisBundleBtn.setVisibility(View.VISIBLE);
+            } else {
+                clearThisBundleBtn.setVisibility(View.GONE);
+            }
         } else {
             choicesBox.setVisibility(View.GONE);
         }
 
-        // Load panel image
-        if (!TextUtils.isEmpty(p.imageUrl)) {
+        // Load panel image (prefer offline bundle file first!)
+        File localImg = resolveLocalPanelImage(ep.id, p);
+        if (localImg != null) {
+            final String imgKey = localImg.getAbsolutePath();
+            if (!imgKey.equals(currentReaderImageKey)) {
+                currentReaderImageKey = imgKey;
+                Bitmap hit = memCache.get(imgKey);
+                if (hit != null) {
+                    readerImagePlaceholder.setVisibility(View.GONE);
+                    showReaderBitmap(hit, animate);
+                } else {
+                    loadLocalBitmapAsync(localImg, 0, bmp -> {
+                        if (!readerVisible || !imgKey.equals(currentReaderImageKey)) return;
+                        if (bmp != null) {
+                            readerImagePlaceholder.setVisibility(View.GONE);
+                            showReaderBitmap(bmp, true);
+                        }
+                    });
+                }
+            }
+        } else if (!TextUtils.isEmpty(p.imageUrl)) {
             final String imgKey = p.imageUrl;
             if (!imgKey.equals(currentReaderImageKey)) {
                 currentReaderImageKey = imgKey;
@@ -1030,14 +1579,15 @@ final class StoryTabController {
             readerImagePlaceholder.setText("✨ 本格正在 0.75B NPU 超分冲印中…");
         }
 
-        // Prefetch adjacent panels silently
+        // Play Lyra's voice for this panel
+        maybePlayPanelAudio(ep, p, false);
+
+        // Prefetch next panel bitmap into RAM
         if (currentPanelIdx + 1 < ep.panels.size()) {
-            String nextUrl = ep.panels.get(currentPanelIdx + 1).imageUrl;
-            if (!TextUtils.isEmpty(nextUrl)) loadStoryImageAsync(nextUrl, 0, null);
-        }
-        if (currentPanelIdx - 1 >= 0) {
-            String prevUrl = ep.panels.get(currentPanelIdx - 1).imageUrl;
-            if (!TextUtils.isEmpty(prevUrl)) loadStoryImageAsync(prevUrl, 0, null);
+            PanelData np = ep.panels.get(currentPanelIdx + 1);
+            File nImg = resolveLocalPanelImage(ep.id, np);
+            if (nImg != null) loadLocalBitmapAsync(nImg, 0, null);
+            else if (!TextUtils.isEmpty(np.imageUrl)) loadStoryImageAsync(np.imageUrl, 0, null);
         }
     }
 
@@ -1097,7 +1647,7 @@ final class StoryTabController {
                     }
                 }
                 final String llmModel = stObj != null ? stObj.optString("effective_llm_model", "") : "";
-                final int srPriDone = stObj != null ? stObj.optInt("sr_priority_completed", 0) : 0;
+                final boolean ttsOn = stObj != null && stObj.optBoolean("tts_enabled", true);
 
                 ui.post(() -> {
                     if (destroyed) return;
@@ -1108,25 +1658,48 @@ final class StoryTabController {
                     }
                     episodes.clear();
                     episodes.addAll(parsed);
+                    updateClearCacheButton();
                     rebuildEpisodeGrid();
                     if (shelfSubTv != null) {
-                        String activeTxt = hasActiveEpisode() ? " · 🎬 正在拍摄" : "";
-                        shelfSubTv.setText(episodes.size() + " 集 · VIP SR 已冲印 " + srPriDone + " 格"
+                        String activeTxt = hasActiveEpisode() ? " · 🎬 拍摄中" : "";
+                        shelfSubTv.setText(episodes.size() + " 集"
+                                + (ttsOn ? " · 🎙 Lyra 配音" : "")
                                 + (!TextUtils.isEmpty(llmModel) ? (" · " + llmModel) : "") + activeTxt);
                     }
                     if (host != null) host.onStoryStateChanged();
                     schedulePollIfNeeded();
                 });
             } catch (Exception e) {
-                if (!silent) {
-                    ui.post(() -> {
-                        if (shelfSubTv != null) {
-                            shelfSubTv.setText("无法连接小剧场服务（" + prefs.getServerUrl() + "）");
-                        }
-                    });
-                }
+                // Offline resilience: still list locally cached bundles so user can read offline!
+                List<EpisodeData> offline = listOfflineBundledEpisodes();
+                ui.post(() -> {
+                    if (destroyed) return;
+                    if (episodes.isEmpty() && !offline.isEmpty()) {
+                        episodes.addAll(offline);
+                        rebuildEpisodeGrid();
+                    }
+                    updateClearCacheButton();
+                    if (!silent && shelfSubTv != null) {
+                        shelfSubTv.setText(offline.isEmpty()
+                                ? ("离线 · 无法连接 " + prefs.getServerUrl())
+                                : ("离线模式 · 本地已缓存 " + offline.size() + " 集可直接观看"));
+                    }
+                });
             }
         });
+    }
+
+    private List<EpisodeData> listOfflineBundledEpisodes() {
+        List<EpisodeData> out = new ArrayList<>();
+        File[] dirs = bundlesDir.listFiles();
+        if (dirs == null) return out;
+        for (File d : dirs) {
+            if (d.isDirectory() && isBundleCached(d.getName())) {
+                EpisodeData ep = readBundledEpisode(d.getName());
+                if (ep != null) out.add(ep);
+            }
+        }
+        return out;
     }
 
     private void loadEpisodeDetailAsync(String epId, boolean showErrorToast) {
@@ -1181,7 +1754,7 @@ final class StoryTabController {
                     if (haptics != null) haptics.confirmDone();
                     Toast.makeText(ctx, continueFromId != null
                             ? ("🎬 续集已入列：" + choiceText)
-                            : ("🎬 已开拍（" + panels + " 格 · VIP 0.75B SR）"), Toast.LENGTH_SHORT).show();
+                            : ("🎬 已开拍（" + panels + " 格 · VIP 超分 + Lyra 配音）"), Toast.LENGTH_SHORT).show();
                     episodes.add(0, created);
                     rebuildEpisodeGrid();
                     refreshEpisodes(true);
@@ -1223,11 +1796,13 @@ final class StoryTabController {
         ioPool.execute(() -> {
             try {
                 httpRequest("DELETE", prefs.getServerUrl() + "/api/stories/" + epId, null, 6000);
+                deleteRecursive(bundleDirFor(epId));
                 ui.post(() -> {
                     for (int i = episodes.size() - 1; i >= 0; i--) {
                         if (epId.equals(episodes.get(i).id)) episodes.remove(i);
                     }
                     if (currentEp != null && epId.equals(currentEp.id)) closeReader();
+                    updateClearCacheButton();
                     rebuildEpisodeGrid();
                     if (host != null) host.onStoryStateChanged();
                     Toast.makeText(ctx, "已删除剧集", Toast.LENGTH_SHORT).show();
@@ -1267,6 +1842,31 @@ final class StoryTabController {
 
     interface BitmapCallback {
         void onBitmap(Bitmap bmp);
+    }
+
+    private void loadLocalBitmapAsync(File file, int maxWidthPx, BitmapCallback cb) {
+        final String key = file.getAbsolutePath() + "@" + maxWidthPx;
+        Bitmap hit = memCache.get(key);
+        if (hit != null) {
+            if (cb != null) cb.onBitmap(hit);
+            return;
+        }
+        ioPool.execute(() -> {
+            Bitmap bmp = null;
+            try {
+                if (file.isFile() && file.length() >= 64) {
+                    bmp = decodeFileScaled(file, maxWidthPx);
+                    if (bmp != null) memCache.put(key, bmp);
+                }
+            } catch (Throwable ignored) {
+            }
+            final Bitmap out = bmp;
+            if (cb != null) {
+                ui.post(() -> {
+                    if (!destroyed) cb.onBitmap(out);
+                });
+            }
+        });
     }
 
     private void loadStoryImageAsync(String imageUrl, int maxWidthPx, BitmapCallback cb) {
@@ -1322,6 +1922,16 @@ final class StoryTabController {
         return BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
     }
 
+    private static byte[] readFileBytes(File f) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = fis.read(buf)) != -1) bos.write(buf, 0, r);
+        }
+        return bos.toByteArray();
+    }
+
     private static EpisodeData parseEpisode(JSONObject o) {
         EpisodeData ep = new EpisodeData();
         if (o == null) return ep;
@@ -1339,7 +1949,12 @@ final class StoryTabController {
         ep.panelCount = o.optInt("panel_count", 4);
         ep.readyPanels = o.optInt("ready_panels", 0);
         ep.srPanels = o.optInt("sr_panels", 0);
+        ep.audioPanels = o.optInt("audio_panels", 0);
+        ep.hasAudio = o.optBoolean("has_audio", ep.audioPanels > 0);
         ep.coverUrl = o.optString("cover_url", "");
+        ep.bundleUrl = o.optString("bundle_url", "");
+        ep.bundleBytes = o.optLong("bundle_bytes", 0);
+        ep.hfArchived = o.optBoolean("hf_archived", false);
         ep.episodeNum = o.optInt("episode_num", 1);
         ep.starred = o.optBoolean("starred", false);
         ep.backend = o.optString("backend", "");
@@ -1362,13 +1977,18 @@ final class StoryTabController {
                 p.framing = po.optString("framing", "");
                 p.speaker = po.optString("speaker", "Lyra");
                 p.dialogue = po.optString("dialogue", "");
+                p.speech = po.optString("speech", "");
                 p.mood = po.optString("mood", "warm");
                 p.status = po.optString("status", "pending");
                 p.imageUrl = po.optString("image_url", "");
+                p.imageFile = po.optString("image_file", "");
+                p.audioUrl = po.optString("audio_url", "");
+                p.audioFile = po.optString("audio_file", "");
                 p.width = po.optInt("width", 0);
                 p.height = po.optInt("height", 0);
                 p.srApplied = po.optBoolean("sr_applied", false);
                 p.srNpuMs = po.optString("sr_npu_ms", "");
+                p.audioDurS = po.optDouble("audio_dur_s", 0.0);
                 ep.panels.add(p);
             }
         }

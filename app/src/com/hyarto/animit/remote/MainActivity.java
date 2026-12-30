@@ -217,6 +217,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     @Override protected void onPause() {
         super.onPause();
         ui.removeCallbacks(autoSyncTick);
+        if (storyTab != null) storyTab.onPause();
         store.flushSeen();
     }
 
