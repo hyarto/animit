@@ -6,8 +6,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -330,7 +328,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         feedWrap.addView(list, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        emptyHint = uiKit.tv("No synced WebP images yet.\nConnect to LAN Wi-Fi or tap ↻ to sync from Box .16.",
+        emptyHint = uiKit.tv("No synced WebP images yet.\nConnect to LAN Wi-Fi or tap refresh to sync from Box .16.",
                 13.5f, UiKit.MUTED);
         emptyHint.setGravity(Gravity.CENTER);
         emptyHint.setPadding(uiKit.dp(28), uiKit.dp(28), uiKit.dp(28), uiKit.dp(28));
@@ -421,17 +419,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         LinearLayout topRow = new LinearLayout(this);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = titleTv = uiKit.tv("Animit Remote", 20, UiKit.TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.post(() -> {
-            Shader s = new LinearGradient(0, 0, Math.max(1, title.getWidth()), 0,
-                    new int[]{UiKit.ACCENT, UiKit.ACCENT2}, null, Shader.TileMode.CLAMP);
-            title.getPaint().setShader(s);
-            title.invalidate();
-        });
+        TextView title = titleTv = uiKit.title("Animit Remote");
         topRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView syncBtn = uiKit.pill("↻", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        View syncBtn = uiKit.iconButton(Icons.REFRESH, "同步", () -> {
             sync.syncNow(true);
             if (app.storyStore != null) app.storyStore.refreshEpisodes();
         });
@@ -456,10 +447,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         chips.setGravity(Gravity.CENTER_VERTICAL);
         chips.setLayoutTransition(new android.animation.LayoutTransition()); // chips glide in/out
 
-        filterChip = uiKit.pill("🔍 筛选", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        filterChip = uiKit.pill("筛选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (filterSheet != null) filterSheet.open();
         });
-        clearFilterChip = uiKit.pill("✕ 清筛选", 0xFF7c2d12, 0xFFfde68a, () -> {
+        clearFilterChip = uiKit.pill("清筛选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             activeFilter = FeedFilter.NONE;
             prefs.setFeedFilter(activeFilter);
             rebuildDisplay();
@@ -467,7 +458,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             animateListSwap();
             updateStatusLine();
         });
-        keeperChip = uiKit.pill("★ 精选", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        keeperChip = uiKit.pill("精选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             onlyKeepers = !onlyKeepers;
             prefs.setOnlyKeepers(onlyKeepers);
             updateChipLabels();
@@ -483,16 +474,23 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             animateListSwap();
         });
         layoutBtn = uiKit.pill("x" + cols, UiKit.SURFACE2, UiKit.TEXT, () -> setCols(cols == 3 ? 1 : cols + 1));
-        clearSeenChip = uiKit.pill("✓ 清已看", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        clearSeenChip = uiKit.pill("清已看", UiKit.SURFACE2, UiKit.TEXT, () -> {
             store.flushSeenAsync();
             rebuildDisplay();
             list.setSelection(0);
             animateListSwap();
             updateStatusLine();
         });
-        exportMarkedChip = uiKit.pill("↓ 导出高清", UiKit.SURFACE2, UiKit.TEXT, () -> autoSave.startBatchExportMarked());
-        retrySaveChip = uiKit.pill("↻ 重试存图", UiKit.SURFACE2, UiKit.WARN_AMBER, this::retryFailedAutoSaves);
+        exportMarkedChip = uiKit.pill("导出高清", UiKit.SURFACE2, UiKit.TEXT, () -> autoSave.startBatchExportMarked());
+        retrySaveChip = uiKit.pill("重试存图", UiKit.SURFACE2, UiKit.WARN_AMBER, this::retryFailedAutoSaves);
 
+        uiKit.icon(filterChip, Icons.SEARCH, UiKit.MUTED);
+        uiKit.icon(clearFilterChip, Icons.CLOSE, UiKit.ACCENT);
+        uiKit.icon(keeperChip, Icons.STAR, UiKit.MUTED);
+        uiKit.icon(orderChip, Icons.SORT, UiKit.MUTED);
+        uiKit.icon(clearSeenChip, Icons.CHECK, UiKit.MUTED);
+        uiKit.icon(exportMarkedChip, Icons.DOWNLOAD, UiKit.MUTED);
+        uiKit.icon(retrySaveChip, Icons.REFRESH, UiKit.WARN_AMBER);
         uiKit.addChip(chips, filterChip);
         uiKit.addChip(chips, clearFilterChip);
         uiKit.addChip(chips, keeperChip);
@@ -694,15 +692,15 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         emptyHint.setVisibility(displayItems.isEmpty() ? View.VISIBLE : View.GONE);
         if (displayItems.isEmpty()) {
             if (activeFilter.isActive()) {
-                emptyHint.setText("当前筛选条件（" + activeFilter.describeShort() + "）下暂无匹配图片\n可点击上方「✕ 清筛选」或调整筛选条件。");
+                emptyHint.setText("当前筛选条件（" + activeFilter.describeShort() + "）下暂无匹配图片\n可点击上方「清筛选」或调整筛选条件。");
             } else if (onlyMarked) {
-                emptyHint.setText("No marked favorites yet.\nLong-press any image or press ♥ Mark in the viewer.");
+                emptyHint.setText("No marked favorites yet.\nLong-press any image or press Mark in the viewer.");
             } else if (onlyKeepers) {
-                emptyHint.setText("暂无未看精选图（★ 精选已开启）\n可关闭 ★ 精选查看全部，或等待新图打分。");
+                emptyHint.setText("暂无未看精选图（精选已开启）\n可关闭「精选」查看全部，或等待新图打分。");
             } else if (store.seenCount() > 0) {
                 emptyHint.setText("All synced images viewed!\nWaiting for new images from Box .16… (or Reset Seen in 设置)");
             } else {
-                emptyHint.setText("No synced WebP images yet.\nConnect to LAN Wi-Fi (" + sync.getServerUrl() + ") or tap ↻.");
+                emptyHint.setText("No synced WebP images yet.\nConnect to LAN Wi-Fi (" + sync.getServerUrl() + ") or tap refresh.");
             }
         }
         updateChipLabels();
@@ -717,7 +715,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         titleTv.setText(onlyMarked ? "收藏 · " + store.markedCount() : "Animit Remote");
         boolean filtOn = activeFilter != null && activeFilter.isActive();
         if (filterChip != null) {
-            filterChip.setText(filtOn ? ("🔍 " + activeFilter.describeShort()) : "🔍 筛选");
+            filterChip.setText(filtOn ? activeFilter.describeShort() : "筛选");
             if (!chipStyleInit || lastFilterOn != filtOn) {
                 uiKit.chipState(filterChip, filtOn);
                 lastFilterOn = filtOn;
@@ -726,9 +724,11 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         if (clearFilterChip != null) clearFilterChip.setVisibility(filtOn ? View.VISIBLE : View.GONE);
         if (keeperChip != null) {
             keeperChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
-            keeperChip.setText(onlyKeepers ? "★ 仅精选" : "★ 精选");
+            keeperChip.setText(onlyKeepers ? "仅精选" : "精选");
             if (!chipStyleInit || lastKeeperChipOn != onlyKeepers) {
                 uiKit.chipState(keeperChip, onlyKeepers);
+                uiKit.icon(keeperChip, Icons.STAR, onlyKeepers ? UiKit.ACCENT : UiKit.MUTED).set(
+                        onlyKeepers ? UiKit.ACCENT : UiKit.MUTED, onlyKeepers);
                 lastKeeperChipOn = onlyKeepers;
             }
         }
@@ -738,12 +738,12 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         if (clearSeenChip != null) clearSeenChip.setVisibility(onlyMarked ? View.GONE : View.VISIBLE);
         if (exportMarkedChip != null) {
             exportMarkedChip.setVisibility(onlyMarked ? View.VISIBLE : View.GONE);
-            exportMarkedChip.setText(autoSave.isBatchExporting() ? "导出中…" : "↓ 导出高清");
+            exportMarkedChip.setText(autoSave.isBatchExporting() ? "导出中…" : "导出高清");
         }
         if (retrySaveChip != null) {
             int fc = store.autoSaveFailedCount();
             retrySaveChip.setVisibility(fc > 0 ? View.VISIBLE : View.GONE);
-            if (fc > 0) retrySaveChip.setText("↻ 重试存图 (" + fc + ")");
+            if (fc > 0) retrySaveChip.setText("重试存图 (" + fc + ")");
         }
     }
 

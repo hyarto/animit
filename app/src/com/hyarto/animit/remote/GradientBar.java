@@ -16,7 +16,7 @@ final class GradientBar extends View {
     private final RectF r = new RectF(); private final Matrix m = new Matrix();
     private float target = 0, shown = 0; private boolean shineOn = true; private LinearGradient shineGrad; private int lastW;
 
-    GradientBar(Context c) { super(c); track.setColor(0xFF22222d); }
+    GradientBar(Context c) { super(c); track.setColor(UiKit.SURFACE2); }
 
     /** For static gauges (e.g. cache usage): no travelling shine, so no continuous redraw. */
     void disableShine() { shineOn = false; }
@@ -27,7 +27,7 @@ final class GradientBar extends View {
         int w = getWidth(), h = getHeight(); if (w == 0) return;
         float rad = h / 2f; r.set(0, 0, w, h); c.drawRoundRect(r, rad, rad, track);
         if (fill.getShader() == null || lastW != w) {
-            fill.setShader(new LinearGradient(0, 0, w, 0, 0xFFff6fa5, 0xFF8f7bff, Shader.TileMode.CLAMP));
+            fill.setShader(new LinearGradient(0, 0, w, 0, UiKit.ACCENT, UiKit.ACCENT, Shader.TileMode.CLAMP));
             shineGrad = new LinearGradient(0, 0, w * 0.3f, 0, new int[]{0x00FFFFFF, 0x66FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP);
             shine.setShader(shineGrad); lastW = w;
         }

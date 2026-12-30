@@ -4,6 +4,12 @@
         <item name="android:windowBackground">@color/app_bg</item>
         <item name="android:colorAccent">#ff6fa5</item>
         <item name="android:windowAnimationStyle">@style/AppActivityAnim</item>
+        <item name="android:alertDialogTheme">@style/AppDialog</item>
+    </style>
+    <!-- System dialogs use the same surface, radius and accent as the in-app cards. -->
+    <style name="AppDialog" parent="@android:style/Theme.DeviceDefault.Dialog.Alert">
+        <item name="android:colorAccent">#ff6fa5</item>
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
     </style>
     <style name="AppActivityAnim" parent="@android:style/Animation.Activity">
         <item name="android:activityOpenEnterAnimation">@anim/activity_open_enter</item>

@@ -192,6 +192,7 @@ public class SnapTest {
         if (list != null && list.getChildCount() > 0) {
             ((ViewGroup) list.getChildAt(0)).getChildAt(0).performClick();
             settle(900); shot(m, "04_viewer");
+            markStaysQuiet(m);
             gestures(m, list);
         }
         tabs(m);
@@ -274,7 +275,8 @@ public class SnapTest {
         tab(m, "图流");
         check(((android.widget.ListView) list).getAdapter().getCount() == rows, "feed survives a visit to marked");
         tab(m, "沙龙"); shot(m, "05_theater");
-        click(m, "＋"); shot(m, "06_composer");
+        clickDesc(m, "手动开拍"); shot(m, "06_composer");
+        check(findAny(root, "开拍一集") && find(root, "开拍一集") != null, "composer expands");
         tab(m, "实验室"); shot(m, "10_srlab");
         tab(m, "设置"); shot(m, "02_settings");
         settingsScroll(m);
@@ -303,6 +305,39 @@ public class SnapTest {
     static View scrollerOf(View v) {
         while (!(v instanceof android.widget.ScrollView)) v = (View) v.getParent();
         return v;
+    }
+
+    /** Marking may restyle the button and badge, but must never drop anything on top of the photo. */
+    static void markStaysQuiet(MainActivity m) throws Exception {
+        View root = m.getWindow().getDecorView();
+        ViewGroup layer = (ViewGroup) findZoom(root).getParent().getParent();
+        int children = layer.getChildCount();
+        boolean wasMarked = find(root, "Marked") != null;
+        click(m, "Mark");
+        check(wasMarked != (find(root, "Marked") != null), "mark button toggles");
+        check(layer.getChildCount() == children, "no overlay over the photo");
+        shot(m, "04c_viewer_marked");
+        click(m, "Mark"); // restore the seeded state
+    }
+
+    static void clickDesc(Activity a, String desc) throws Exception {
+        View v = findDesc(a.getWindow().getDecorView(), desc);
+        check(v != null, "button exists: " + desc);
+        v.performClick();
+        settle(700);
+    }
+
+    static View findDesc(View v, String desc) {
+        if (v.getVisibility() != View.VISIBLE) return null;
+        if (desc.contentEquals(String.valueOf(v.getContentDescription()))) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findDesc(g.getChildAt(i), desc);
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     /** Drives real touch events through the Activity: swipe, interrupted swipe, drag-dismiss. */

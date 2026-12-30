@@ -16,7 +16,7 @@ import java.util.function.IntConsumer;
 
 /** Grouped-card building blocks for the settings page: one row anatomy, one accent. */
 final class SettingsKit {
-    private static final int DANGER = 0xFFff7b7b;
+    private static final int DANGER = UiKit.DANGER;
 
     /** Icon tile, title + optional subtitle, optional trailing view. */
     static final class Row extends LinearLayout {
@@ -222,11 +222,11 @@ final class SettingsKit {
     }
 
     TextView button(String text, boolean primary, Runnable onClick) {
-        TextView b = uiKit.tv(text, 13f, primary ? 0xFF1a0b12 : UiKit.TEXT);
+        TextView b = uiKit.tv(text, 13f, primary ? UiKit.ON_ACCENT : UiKit.TEXT);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setGravity(Gravity.CENTER);
         b.setPadding(uiKit.dp(15), 0, uiKit.dp(15), 0);
-        b.setBackground(uiKit.ripple(uiKit.rounded(primary ? UiKit.ACCENT : UiKit.SURFACE2, 12), 12));
+        b.setBackground(uiKit.ripple(uiKit.rounded(primary ? UiKit.ACCENT : UiKit.SURFACE2, 21), 21));
         b.setOnClickListener(v -> {
             if (haptics != null) haptics.tick(v);
             onClick.run();

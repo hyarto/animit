@@ -62,7 +62,7 @@ final class FilterSheetController {
         TextView title = uiKit.tv("筛选与关键词搜索", 17f, UiKit.TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        top.addView(uiKit.pill("重置", UiKit.SURFACE2, 0xFFfca5a5, () -> {
+        top.addView(uiKit.pill("重置", UiKit.SURFACE2, UiKit.MUTED, () -> {
             draftSrMode = FeedFilter.SR_ALL;
             draftResMode = FeedFilter.RES_ALL;
             kwInput.setText("");
@@ -142,7 +142,7 @@ final class FilterSheetController {
         LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         klp.rightMargin = uiKit.dp(8);
         kwRow.addView(kwInput, klp);
-        kwRow.addView(uiKit.pill("✕", UiKit.SURFACE2, UiKit.MUTED, () -> kwInput.setText("")));
+        kwRow.addView(uiKit.iconButton(Icons.CLOSE, "清空关键词", () -> kwInput.setText("")));
         body.addView(kwRow);
 
         // Quick keyword chips
@@ -168,8 +168,7 @@ final class FilterSheetController {
         footer.setGravity(Gravity.CENTER_VERTICAL);
         matchCountTv = uiKit.tv("", 12.5f, UiKit.OK_GREEN);
         footer.addView(matchCountTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView applyBtn = uiKit.pill("应用筛选", UiKit.ACCENT, Color.WHITE, this::applyAndClose);
-        applyBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView applyBtn = uiKit.primary("应用筛选", this::applyAndClose);
         footer.addView(applyBtn);
         body.addView(footer);
 

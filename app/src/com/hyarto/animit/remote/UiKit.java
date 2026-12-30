@@ -34,7 +34,6 @@ final class UiKit {
     static final int SURFACE = 0xFF16161e;
     static final int SURFACE2 = 0xFF22222d;
     static final int ACCENT = 0xFFff6fa5;
-    static final int ACCENT2 = 0xFF8f7bff;
     static final int TEXT = 0xFFeeedf6;
     static final int MUTED = 0xFF8b8ba3;
     static final int OK_GREEN = 0xFF5be3a0;
@@ -117,7 +116,7 @@ final class UiKit {
         int s = Math.round(v.getTextSize() * 1.15f);
         ic.setBounds(0, 0, s, s);
         v.setCompoundDrawables(ic, null, null, null);
-        v.setCompoundDrawablePadding(v.length() == 0 ? 0 : dp(5));
+        v.setCompoundDrawablePadding(v.length() == 0 ? 0 : dp(4));
         return ic;
     }
 
@@ -151,6 +150,8 @@ final class UiKit {
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setMinHeight(dp(36));
         return t;
     }
 
@@ -190,7 +191,7 @@ final class UiKit {
         x.setGravity(Gravity.CENTER);
         Drawable d = rounded(bg, 20);
         x.setBackground(ripple(d, 20));
-        x.setPadding(dp(13), dp(7), dp(13), dp(7));
+        x.setPadding(dp(12), dp(7), dp(12), dp(7));
         if (onClick != null) {
             x.setOnClickListener(v -> {
                 if (haptics != null) haptics.tick(v);

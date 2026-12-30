@@ -56,7 +56,7 @@ final class BottomNav extends LinearLayout {
         ImageView iv = new ImageView(ctx);
         iv.setImageDrawable(it.icon);
         iconBox.addView(iv, new FrameLayout.LayoutParams(uiKit.dp(22), uiKit.dp(22), Gravity.CENTER));
-        it.badge = uiKit.tv("", 9f, 0xFFFFFFFF);
+        it.badge = uiKit.tv("", 9f, UiKit.ON_ACCENT);
         it.badge.setTypeface(Typeface.DEFAULT_BOLD);
         it.badge.setGravity(Gravity.CENTER);
         it.badge.setMinWidth(uiKit.dp(16));

@@ -80,9 +80,8 @@ final class SettingsPage extends Page {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(uiKit.dp(14), uiKit.dp(14), uiKit.dp(14), uiKit.dp(28));
 
-        TextView title = uiKit.tv("设置", 24f, UiKit.TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(uiKit.dp(4), 0, 0, uiKit.dp(14));
+        TextView title = uiKit.title("设置");
+        title.setPadding(0, 0, 0, uiKit.dp(12));
         body.addView(title);
 
         buildOverview(body);

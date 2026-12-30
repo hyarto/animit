@@ -125,7 +125,9 @@ final class ViewerController {
             FeedItem cur = viewerItem;
             if (cur != null && host != null) host.onSaveItem(cur);
         });
-        TextView closeBtn = uiKit.pill("✕ Close", UiKit.SURFACE2, UiKit.TEXT, () -> close(false));
+        TextView closeBtn = uiKit.pill("Close", UiKit.SURFACE2, UiKit.TEXT, () -> close(false));
+        uiKit.icon(saveBtn, Icons.DOWNLOAD, UiKit.TEXT);
+        uiKit.icon(closeBtn, Icons.CLOSE, UiKit.TEXT);
         uiKit.addChip(viewerTopBar, saveBtn);
         viewerTopBar.addView(closeBtn);
         viewerBox.addView(viewerTopBar, new LinearLayout.LayoutParams(
@@ -156,7 +158,7 @@ final class ViewerController {
         viewerBottomArea.addView(viewerCap, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        viewerHf = uiKit.tv("", 11f, UiKit.ACCENT2);
+        viewerHf = uiKit.tv("", 11f, UiKit.MUTED);
         viewerHf.setMaxLines(1);
         viewerHf.setPadding(uiKit.dp(2), uiKit.dp(4), uiKit.dp(2), uiKit.dp(10));
         viewerHf.setOnClickListener(v -> {
@@ -534,7 +536,7 @@ final class ViewerController {
 
         String posTag = (viewerIndex >= 0 ? ((viewerIndex + 1) + "/" + items.size() + " · ") : "");
         String criticTag = it.keepScore >= 0f
-                ? String.format(Locale.US, " · ★ %.2f", it.keepScore)
+                ? String.format(Locale.US, " · 评分 %.2f", it.keepScore)
                 : "";
         viewerMeta.setText(posTag + "#" + it.seq + " · " + it.width + "×" + it.height + " · " + it.shortModel() + criticTag + " · 左右滑切图");
         viewerCap.setText(it.attrsSummary.isEmpty() ? it.prompt : it.attrsSummary);
@@ -580,7 +582,7 @@ final class ViewerController {
                     FeedItem cur = viewerItem;
                     if (cur != null && cur.id.equals(itemId)) {
                         viewerImg.setBitmapKeepZoom(bitmap);
-                        viewerQuality.setText("✓ " + badgeText);
+                        viewerQuality.setText(badgeText);
                         viewerQuality.setTextColor(UiKit.OK_GREEN);
                         viewerQuality.animate().cancel();
                         viewerQuality.setScaleX(0.92f);

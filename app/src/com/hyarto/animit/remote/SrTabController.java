@@ -71,13 +71,13 @@ final class SrTabController implements LocalSrEngine.StateListener {
     View buildView() {
         root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(uiKit.dp(12), uiKit.dp(4), uiKit.dp(12), uiKit.dp(12));
+        root.setPadding(uiKit.dp(14), uiKit.dp(4), uiKit.dp(14), uiKit.dp(12));
         root.setVisibility(View.GONE);
 
         // 1. Engine Status Card
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(uiKit.rounded(UiKit.SURFACE, 14));
+        card.setBackground(uiKit.rounded(UiKit.SURFACE, UiKit.CARD_RADIUS));
         card.setPadding(uiKit.dp(14), uiKit.dp(12), uiKit.dp(14), uiKit.dp(12));
 
         LinearLayout topCard = new LinearLayout(ctx);
@@ -91,7 +91,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
         titleCol.addView(statusSubTv);
         topCard.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        unloadBtn = uiKit.pill("释放显存", UiKit.SURFACE2, 0xFFfca5a5, () -> {
+        unloadBtn = uiKit.pill("释放显存", UiKit.SURFACE2, UiKit.DANGER, () -> {
             if (engine.isBusy()) {
                 Toast.makeText(ctx, "队列运行中，请稍后再释放", Toast.LENGTH_SHORT).show();
             } else {
@@ -109,19 +109,21 @@ final class SrTabController implements LocalSrEngine.StateListener {
 
         LinearLayout modelRow = new LinearLayout(ctx);
         modelRow.setGravity(Gravity.CENTER_VERTICAL);
-        importModelBtn = uiKit.pill("📥 导入模型 (.zip/.bin)", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        importModelBtn = uiKit.pill("导入模型 (.zip/.bin)", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (host != null) host.onImportModelsRequested();
         });
-        TextView dlModelBtn = uiKit.pill("🌐 下载模型包", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        TextView dlModelBtn = uiKit.pill("下载模型包", UiKit.SURFACE2, UiKit.TEXT, () -> {
             try {
                 ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(LocalSrEngine.MODEL_RELEASE_URL)));
             } catch (Exception e) {
                 Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show();
             }
         });
+        uiKit.icon(importModelBtn, Icons.DOWNLOAD, UiKit.MUTED);
+        uiKit.icon(dlModelBtn, Icons.GLOBE, UiKit.MUTED);
         uiKit.addChip(modelRow, importModelBtn);
         uiKit.addChip(modelRow, dlModelBtn);
-        modelRow.addView(uiKit.pill("⚡ NPU测速", UiKit.SURFACE2, UiKit.TEXT, () -> {
+        TextView benchBtn = uiKit.pill("NPU测速", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (!engine.hasAllModels()) {
                 Toast.makeText(ctx, "请先导入模型包再测速", Toast.LENGTH_SHORT).show();
                 return;
@@ -138,7 +140,9 @@ final class SrTabController implements LocalSrEngine.StateListener {
                 }
                 Toast.makeText(ctx, "NPU 测速完成！", Toast.LENGTH_SHORT).show();
             });
-        }));
+        });
+        uiKit.icon(benchBtn, Icons.BOLT, UiKit.MUTED);
+        modelRow.addView(benchBtn);
         HorizontalScrollView modelScroll = new HorizontalScrollView(ctx);
         modelScroll.setHorizontalScrollBarEnabled(false);
         uiKit.fadeEdges(modelScroll);
@@ -149,14 +153,13 @@ final class SrTabController implements LocalSrEngine.StateListener {
         LinearLayout ctaRow = new LinearLayout(ctx);
         ctaRow.setGravity(Gravity.CENTER_VERTICAL);
         ctaRow.setPadding(0, uiKit.dp(8), 0, uiKit.dp(6));
-        TextView pickBtn = uiKit.pill("+ 选图加入超分队列（支持多选）", UiKit.ACCENT, Color.WHITE, () -> {
+        TextView pickBtn = uiKit.primary("选图加入超分队列（支持多选）", () -> {
             if (!preferServer && !engine.hasAllModels()) {
-                Toast.makeText(ctx, "请先点上方「📥 导入模型」导入 .zip 模型包（或切换优先 .18）", Toast.LENGTH_LONG).show();
+                Toast.makeText(ctx, "请先点上方「导入模型」导入 .zip 模型包（或切换优先 .18）", Toast.LENGTH_LONG).show();
                 return;
             }
             if (host != null) host.onPickImagesRequested();
         });
-        pickBtn.setTypeface(Typeface.DEFAULT_BOLD);
         ctaRow.addView(pickBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(ctaRow);
 
@@ -214,15 +217,15 @@ final class SrTabController implements LocalSrEngine.StateListener {
 
         // 3. Interactive Zoomable Before/After Preview Card
         FrameLayout prevBox = new FrameLayout(ctx);
-        prevBox.setBackground(uiKit.rounded(UiKit.SURFACE, 14));
-        uiKit.roundClip(prevBox, 14);
+        prevBox.setBackground(uiKit.rounded(UiKit.SURFACE, UiKit.CARD_RADIUS));
+        uiKit.roundClip(prevBox, UiKit.CARD_RADIUS);
 
         previewImg = new ZoomImageView(ctx);
         prevBox.addView(previewImg, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         emptyPreviewTv = uiKit.tv(
-                "点击上方「+ 选图加入超分队列」\n可一次选多张任意图片，本地 8 Gen 3 NPU 常驻连续超分\n完成后支持双指放大 5.5× 对比原图 / 2×SR 细节",
+                "点击上方「选图加入超分队列」\n可一次选多张任意图片，本地 8 Gen 3 NPU 常驻连续超分\n完成后支持双指放大 5.5× 对比原图 / 2×SR 细节",
                 12.5f, UiKit.MUTED);
         emptyPreviewTv.setGravity(Gravity.CENTER);
         emptyPreviewTv.setPadding(uiKit.dp(24), uiKit.dp(24), uiKit.dp(24), uiKit.dp(24));
@@ -318,17 +321,17 @@ final class SrTabController implements LocalSrEngine.StateListener {
         String prog = engine.getActiveProgress();
 
         if (prog != null) {
-            statusTitleTv.setText("⚡ " + prog + (pending > 1 ? (" (余 " + pending + ")") : ""));
+            statusTitleTv.setText(prog + (pending > 1 ? (" (余 " + pending + ")") : ""));
             statusTitleTv.setTextColor(UiKit.WARN_AMBER);
         } else if (loaded) {
-            statusTitleTv.setText("✓ 本地 NPU 已常驻就绪");
+            statusTitleTv.setText("本地 NPU 已常驻就绪");
             statusTitleTv.setTextColor(UiKit.OK_GREEN);
         } else if (ready) {
             statusTitleTv.setText("本地 NPU Mini-SR · 模型已就绪");
             statusTitleTv.setTextColor(UiKit.TEXT);
         } else {
             statusTitleTv.setText("本地 NPU Mini-SR · 待导入模型包");
-            statusTitleTv.setTextColor(UiKit.WARN_ORANGE);
+            statusTitleTv.setTextColor(UiKit.TEXT); // the amber line below carries the status
         }
 
         if (modelInfoTv != null) {
@@ -336,14 +339,14 @@ final class SrTabController implements LocalSrEngine.StateListener {
             modelInfoTv.setTextColor(ready ? UiKit.OK_GREEN : UiKit.WARN_ORANGE);
         }
         if (importModelBtn != null) {
-            importModelBtn.setText(ready ? "📥 替换模型 (.zip/.bin)" : "📥 导入模型 (.zip/.bin)");
+            importModelBtn.setText(ready ? "替换模型 (.zip/.bin)" : "导入模型 (.zip/.bin)");
         }
         updateOptionChips();
 
         String sub = engine.getLastTimingSummary();
         if (engine.getLastError() != null && prog == null) {
             statusSubTv.setText("最近错误: " + engine.getLastError());
-            statusSubTv.setTextColor(0xFFfca5a5);
+            statusSubTv.setTextColor(UiKit.DANGER);
         } else if (sub != null && !sub.isEmpty()) {
             statusSubTv.setText("上次: " + sub);
             statusSubTv.setTextColor(UiKit.MUTED);
@@ -378,28 +381,28 @@ final class SrTabController implements LocalSrEngine.StateListener {
         if (rebuild && !jobs.isEmpty()) {
             for (LocalSrEngine.ExpJob j : jobs) {
                 boolean isSel = (selectedJob != null && selectedJob.id.equals(j.id));
-                String prefix;
-                int fg;
+                int kind, fg;
                 if (j.status == LocalSrEngine.ExpJob.STATUS_DONE) {
-                    prefix = "✓ ";
-                    fg = isSel ? Color.WHITE : UiKit.OK_GREEN;
+                    kind = Icons.CHECK;
+                    fg = UiKit.OK_GREEN;
                 } else if (j.status == LocalSrEngine.ExpJob.STATUS_RUNNING) {
-                    prefix = "⚡ ";
+                    kind = Icons.BOLT;
                     fg = UiKit.WARN_AMBER;
                 } else if (j.status == LocalSrEngine.ExpJob.STATUS_FAILED) {
-                    prefix = "✕ ";
-                    fg = 0xFFfca5a5;
+                    kind = Icons.CLOSE;
+                    fg = UiKit.DANGER;
                 } else {
-                    prefix = "… ";
+                    kind = Icons.REFRESH;
                     fg = UiKit.MUTED;
                 }
-                int bg = isSel ? UiKit.ACCENT : UiKit.SURFACE2;
                 String shortLbl = j.label.length() > 10 ? j.label.substring(0, 10) : j.label;
-                TextView p = uiKit.pill(prefix + shortLbl, bg, fg, () -> {
+                TextView p = uiKit.pill(shortLbl, UiKit.SURFACE2, UiKit.TEXT, () -> {
                     selectedJob = j;
                     showingOriginal = false;
                     refresh();
                 });
+                uiKit.chipState(p, isSel);
+                uiKit.icon(p, kind, fg);
                 uiKit.addChip(queueRow, p);
             }
             TextView clr = uiKit.pill("清空记录", UiKit.SURFACE2, UiKit.MUTED, () -> {
@@ -427,7 +430,7 @@ final class SrTabController implements LocalSrEngine.StateListener {
                 emptyPreviewTv.setText("处理失败：" + job.progressText);
             } else {
                 emptyPreviewTv.setText(
-                        "点击上方「+ 选图加入超分队列」\n可一次选多张任意图片，本地 8 Gen 3 NPU 常驻连续超分\n完成后支持双指放大 5.5× 对比原图 / 2×SR 细节");
+                        "点击上方「选图加入超分队列」\n可一次选多张任意图片，本地 8 Gen 3 NPU 常驻连续超分\n完成后支持双指放大 5.5× 对比原图 / 2×SR 细节");
             }
             previewInfoTv.setVisibility(View.GONE);
             return;

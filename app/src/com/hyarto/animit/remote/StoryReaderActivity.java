@@ -756,7 +756,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
             currentReaderImageKey = "";
             readerImage.setImageDrawable(null);
             readerImagePlaceholder.setVisibility(View.VISIBLE);
-            readerImagePlaceholder.setText("✨ 本格正在 0.75B NPU 超分冲印中…");
+            readerImagePlaceholder.setText("本格正在 0.75B NPU 超分冲印中…");
         }
 
         maybePlayPanelAudio(ep, p, false);

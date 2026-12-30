@@ -1,7 +1,6 @@
 package com.hyarto.animit.remote;
 
 import android.app.Activity;
-import android.graphics.Typeface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -27,9 +26,8 @@ final class SrLabPage extends Page {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(UiKit.BG);
 
-        TextView title = uiKit.tv("本地 NPU SR 实验室", 20f, UiKit.TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setPadding(uiKit.dp(14), uiKit.dp(14), uiKit.dp(14), uiKit.dp(10));
+        TextView title = uiKit.title("本地 NPU SR 实验室");
+        title.setPadding(uiKit.dp(14), uiKit.dp(14), uiKit.dp(14), uiKit.dp(8));
         root.addView(title);
 
         srTab = new SrTabController(act, app, uiKit, app.localSr, decodePool, ui, host);

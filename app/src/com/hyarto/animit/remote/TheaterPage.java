@@ -793,21 +793,21 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         if (cs.clearableWatchedCount > 0) {
             StoryStore.ClearResult r = storyStore.clearWatchedNonStarred();
             haptics.confirmDone();
-            String starNote = r.protectedStarCount > 0 ? (" · 已保护 " + r.protectedStarCount + " 集★珍藏") : "";
+            String starNote = r.protectedStarCount > 0 ? (" · 已保护 " + r.protectedStarCount + " 集珍藏") : "";
             Toast.makeText(act, String.format(Locale.US, "已清理 %d 集已看缓存 (释放 %.1f MB)%s",
                     r.clearedCount, r.freedBytes / 1048576.0, starNote), Toast.LENGTH_LONG).show();
             return;
         }
         if (cs.clearableUnstarredCount == 0) {
             Toast.makeText(act, cs.protectedStarCount > 0
-                    ? ("暂无可清理的非收藏缓存（" + cs.protectedStarCount + " 集★珍藏已受保护）")
+                    ? ("暂无可清理的非收藏缓存（" + cs.protectedStarCount + " 集珍藏已受保护）")
                     : "手机本地暂无待清理缓存", Toast.LENGTH_SHORT).show();
             return;
         }
         String msg = String.format(Locale.US,
                 "当前暂无已看非收藏缓存；是否清理其余 %d 集未看缓存（共 %.1f MB）？%s",
                 cs.clearableUnstarredCount, cs.clearableUnstarredBytes / 1048576.0,
-                cs.protectedStarCount > 0 ? ("\n\n★ 已收藏的 " + cs.protectedStarCount + " 集珍藏剧集将继续永久保留在本地。") : "");
+                cs.protectedStarCount > 0 ? ("\n\n已收藏的 " + cs.protectedStarCount + " 集珍藏剧集将继续永久保留在本地。") : "");
         new AlertDialog.Builder(act)
                 .setTitle("清理非收藏剧场缓存")
                 .setMessage(msg)
@@ -850,11 +850,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         }
 
         if (storyStore.isWatched(ep.id)) {
-            opts.add("○ 标为未看");
+            opts.add("标为未看");
             acts.add(() -> storyStore.markUnwatched(ep.id));
         }
 
-        opts.add("🗑 从服务器彻底删除");
+        opts.add("从服务器彻底删除");
         acts.add(() -> storyStore.deleteEpisodeAsync(ep.id,
                 () -> Toast.makeText(act, "已删除剧集", Toast.LENGTH_SHORT).show(),
                 (x, err) -> Toast.makeText(act, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
