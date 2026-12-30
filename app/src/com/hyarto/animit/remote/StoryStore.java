@@ -184,6 +184,8 @@ final class StoryStore {
     private final Set<String> clearedWatchedIds = new HashSet<>();
     private final Set<String> starredIds = new HashSet<>();
     private final Set<String> activeDownloads = Collections.synchronizedSet(new HashSet<>());
+    private final Map<String, Long> downloadRetryAfterMs = Collections.synchronizedMap(new HashMap<>());
+    private final Map<String, Integer> downloadFailCounts = Collections.synchronizedMap(new HashMap<>());
 
     private volatile boolean offlineMode = false;
     private volatile int activeSource = ACTIVE_SOURCE_OFFLINE;
@@ -191,6 +193,18 @@ final class StoryStore {
     private volatile boolean lastHfNotModified = false;
     private volatile int lastHfNewCount = 0;
     private volatile String lastSyncError = "";
+    private volatile String lastDownloadError = "";
+
+    private static final class DownloadOutcome {
+        final boolean ok;
+        final boolean notFound;
+        final String error;
+        DownloadOutcome(boolean ok, boolean notFound, String error) {
+            this.ok = ok;
+            this.notFound = notFound;
+            this.error = error == null ? "" : error;
+        }
+    }
     private volatile boolean audioAutoPlay = true;
     private volatile boolean sortOldestFirst = false;
 
@@ -295,7 +309,34 @@ final class StoryStore {
         }
     }
 
+    void clearDownloadBackoff() {
+        downloadRetryAfterMs.clear();
+        downloadFailCounts.clear();
+        lastDownloadError = "";
+    }
+
+    int getCoolingDownDownloadCount() {
+        long now = System.currentTimeMillis();
+        int c = 0;
+        synchronized (downloadRetryAfterMs) {
+            for (Long until : downloadRetryAfterMs.values()) {
+                if (until != null && now < until) c++;
+            }
+        }
+        return c;
+    }
+
+    String getLastDownloadError() {
+        return lastDownloadError;
+    }
+
+    void manualRefreshEpisodes() {
+        clearDownloadBackoff();
+        refreshEpisodes();
+    }
+
     void resetHfCursorAndRefresh() {
+        clearDownloadBackoff();
         sp.edit()
                 .remove("hf_index_etag")
                 .remove("hf_index_repo")
@@ -307,14 +348,18 @@ final class StoryStore {
     String getStatusSummaryLine() {
         int total = getEpisodeCount();
         int offline = getOfflineCount();
+        int cd = getCoolingDownDownloadCount();
+        String cdNote = cd > 0
+                ? (" · 暂缓 " + cd + " 集" + (TextUtils.isEmpty(lastDownloadError) ? "" : (" (" + lastDownloadError + ")")))
+                : "";
         if (activeSource == ACTIVE_SOURCE_LAN) {
-            return "局域网直连 · 共 " + total + " 集 · 本地离线 " + offline + " 集";
+            return "局域网直连 · 共 " + total + " 集 · 本地离线 " + offline + " 集" + cdNote;
         }
         if (activeSource == ACTIVE_SOURCE_HF) {
             String host = TextUtils.isEmpty(activeHfHost) ? "HF" : activeHfHost;
             String etagNote = lastHfNotModified ? "ETag 命中 0B"
                     : (lastHfNewCount > 0 ? ("新发现 " + lastHfNewCount + " 集") : "目录已同步");
-            return "HF 远程 (" + host + ") · " + etagNote + " · 离线 " + offline + "/" + total;
+            return "HF 远程 (" + host + ") · " + etagNote + " · 离线 " + offline + "/" + total + cdNote;
         }
         if (!TextUtils.isEmpty(lastSyncError)) {
             return "离线模式 · 本地 " + offline + " 集 · " + lastSyncError;
@@ -888,7 +933,8 @@ final class StoryStore {
                 ep.createdAt = o.optDouble("created_at", 0.0);
                 String hp = o.optString("hf_path", "").trim();
                 if (hp.isEmpty()) {
-                    hp = deriveHfTarPath(ep.id, ep.createdAt);
+                    // Episode has not been uploaded to HF yet; skip so we never loop on phantom 404s
+                    continue;
                 }
                 ep.hfPath = hp;
                 ep.bundleUrl = HF_SCHEME + hp;
@@ -922,9 +968,12 @@ final class StoryStore {
         int hfLimit = hfMode ? prefs.getHfAutoPullLimit() : -1;
         int hfQueued = 0;
 
+        long now = System.currentTimeMillis();
         for (EpisodeData ep : snap) {
             if (!ep.isReady() || TextUtils.isEmpty(ep.bundleUrl)) continue;
             if (isBundleCached(ep.id)) continue;
+            Long retryAfter = downloadRetryAfterMs.get(ep.id);
+            if (retryAfter != null && now < retryAfter) continue;
             boolean star = isStarred(ep.id);
             if (!star && clearedWatchedIds.contains(ep.id)) continue;
 
@@ -939,6 +988,8 @@ final class StoryStore {
     }
 
     void forceDownloadBundle(String epId, String bundleUrl, EpisodeCallback cb) {
+        downloadRetryAfterMs.remove(epId);
+        downloadFailCounts.remove(epId);
         synchronized (this) {
             clearedWatchedIds.remove(epId);
             sp.edit().putStringSet("cleared_watched_ids", new HashSet<>(clearedWatchedIds)).apply();
@@ -965,10 +1016,13 @@ final class StoryStore {
         }
         notifyListeners();
         bundlePool.execute(() -> {
-            boolean ok = downloadAndUnpackBundleSync(epId, bundleUrl);
+            DownloadOutcome res = downloadAndUnpackBundleSync(epId, bundleUrl);
             activeDownloads.remove(epId);
-            EpisodeData ep = ok ? readBundledEpisode(epId) : null;
-            if (ep != null) {
+            EpisodeData ep = res.ok ? readBundledEpisode(epId) : null;
+            if (res.ok && ep != null) {
+                downloadRetryAfterMs.remove(epId);
+                downloadFailCounts.remove(epId);
+                lastDownloadError = "";
                 synchronized (StoryStore.this) {
                     for (int i = 0; i < episodes.size(); i++) {
                         EpisodeData cur = episodes.get(i);
@@ -981,10 +1035,28 @@ final class StoryStore {
                         }
                     }
                 }
+            } else {
+                int fails = (downloadFailCounts.containsKey(epId) ? downloadFailCounts.get(epId) : 0) + 1;
+                downloadFailCounts.put(epId, fails);
+                long delayMs;
+                if (res.notFound) {
+                    delayMs = 600_000L; // 10 min cooldown on 404
+                } else if (fails == 1) {
+                    delayMs = 30_000L;
+                } else if (fails == 2) {
+                    delayMs = 120_000L;
+                } else if (fails == 3) {
+                    delayMs = 300_000L;
+                } else {
+                    delayMs = 900_000L;
+                }
+                downloadRetryAfterMs.put(epId, System.currentTimeMillis() + delayMs);
+                if (!TextUtils.isEmpty(res.error)) lastDownloadError = res.error;
             }
             notifyListeners();
             if (cb != null) {
-                ui.post(() -> cb.onResult(ep, ok ? null : "bundle download failed"));
+                String errMsg = res.ok ? null : (TextUtils.isEmpty(res.error) ? "bundle download failed" : res.error);
+                ui.post(() -> cb.onResult(ep, errMsg));
             }
         });
     }
@@ -1201,7 +1273,7 @@ final class StoryStore {
     }
 
     // --------------------------------------------------------- Bundle & Streaming HF Tar Unpacke
-    private boolean downloadAndUnpackBundleSync(String epId, String bundleUrl) {
+    private DownloadOutcome downloadAndUnpackBundleSync(String epId, String bundleUrl) {
         if (bundleUrl.startsWith(HF_SCHEME)) {
             return downloadAndUnpackHfTarSync(epId, bundleUrl.substring(HF_SCHEME.length()));
         }
@@ -1219,7 +1291,7 @@ final class StoryStore {
             if (code < 200 || code >= 300) {
                 conn.disconnect();
                 deleteRecursive(tmpDir);
-                return false;
+                return new DownloadOutcome(false, code == 404, "LAN HTTP " + code);
             }
             try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(conn.getInputStream()))) {
                 ZipEntry entry;
@@ -1243,12 +1315,12 @@ final class StoryStore {
             deleteRecursive(dstDir);
             if (!tmpDir.renameTo(dstDir)) {
                 deleteRecursive(tmpDir);
-                return false;
+                return new DownloadOutcome(false, false, "写入本地缓存失败");
             }
-            return true;
-        } catch (Throwable ignored) {
+            return new DownloadOutcome(true, false, "");
+        } catch (Throwable e) {
             deleteRecursive(tmpDir);
-            return false;
+            return new DownloadOutcome(false, false, shortErr(e));
         }
     }
 
@@ -1257,10 +1329,15 @@ final class StoryStore {
      * stream immediately upon reaching trailing `raw/` PNG entries, downloading only ~2-5 MB
      * (episode.json + WebP panels + Lyra MP3s) instead of 25-40 MB.
      */
-    private boolean downloadAndUnpackHfTarSync(String epId, String repoPath) {
+    private DownloadOutcome downloadAndUnpackHfTarSync(String epId, String repoPath) {
         String repo = prefs.getHfRepoId();
         File tmpDir = new File(bundlesDir, epId + ".tmp");
         File dstDir = bundleDirFor(epId);
+        boolean saw404 = false;
+        String lastErr = "HF 下载失败";
+
+        Map<String, String> tarHdrs = new HashMap<>();
+        tarHdrs.put("Accept-Encoding", "identity");
 
         for (String base : hfCandidateEndpoints()) {
             String fullUrl = base + "/datasets/" + repo + "/resolve/main/" + repoPath;
@@ -1268,9 +1345,15 @@ final class StoryStore {
             try {
                 deleteRecursive(tmpDir);
                 tmpDir.mkdirs();
-                conn = openHttpFollowRedirects(fullUrl, null, 12000, 45000);
+                conn = openHttpFollowRedirects(fullUrl, tarHdrs, 12000, 45000);
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
+                    if (code == 404) {
+                        saw404 = true;
+                        lastErr = "尚未归档 (404)";
+                    } else {
+                        lastErr = extractHost(base) + " HTTP " + code;
+                    }
                     conn.disconnect();
                     continue;
                 }
@@ -1280,6 +1363,7 @@ final class StoryStore {
                 File metaFile = new File(tmpDir, "episode.json");
                 if (extractedFiles <= 0 || !metaFile.isFile()) {
                     deleteRecursive(tmpDir);
+                    lastErr = "归档不完整";
                     continue;
                 }
                 normalizeRestoredEpisodeJson(metaFile, tmpDir, epId, repoPath);
@@ -1287,17 +1371,30 @@ final class StoryStore {
                 deleteRecursive(dstDir);
                 if (!tmpDir.renameTo(dstDir)) {
                     deleteRecursive(tmpDir);
+                    lastErr = "写入本地失败";
                     continue;
                 }
-                return true;
-            } catch (Throwable ignored) {
+                return new DownloadOutcome(true, false, "");
+            } catch (Throwable e) {
                 deleteRecursive(tmpDir);
+                lastErr = shortErr(e);
                 if (conn != null) {
                     try { conn.disconnect(); } catch (Throwable ignored2) {}
                 }
             }
         }
-        return false;
+        return new DownloadOutcome(false, saw404, lastErr);
+    }
+
+    private static String shortErr(Throwable e) {
+        if (e == null) return "网络异常";
+        String cls = e.getClass().getSimpleName();
+        if (cls.contains("Timeout")) return "连接超时";
+        if (cls.contains("SSL") || cls.contains("Cert")) return "SSL 异常";
+        if (cls.contains("UnknownHost") || cls.contains("Connect")) return "无法连接";
+        String m = e.getMessage();
+        if (!TextUtils.isEmpty(m)) return m.length() > 28 ? m.substring(0, 28) : m;
+        return cls;
     }
 
     static int extractTarUntilRaw(InputStream in, File dstDir) throws IOException {
@@ -1474,9 +1571,11 @@ final class StoryStore {
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", "AnimitRemote/2.14");
-            if (headers != null && hop == 0) {
+            if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {
-                    conn.setRequestProperty(e.getKey(), e.getValue());
+                    if (hop == 0 || "Accept-Encoding".equalsIgnoreCase(e.getKey())) {
+                        conn.setRequestProperty(e.getKey(), e.getValue());
+                    }
                 }
             }
             int code = conn.getResponseCode();

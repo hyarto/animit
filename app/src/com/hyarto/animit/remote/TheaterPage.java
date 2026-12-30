@@ -158,7 +158,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(uiKit.dp(36), uiKit.dp(36));
         ctLp.rightMargin = uiKit.dp(8);
         topBar.addView(composeToggleBtn, ctLp);
-        topBar.addView(uiKit.iconButton(Icons.REFRESH, "刷新", () -> storyStore.refreshEpisodes()));
+        topBar.addView(uiKit.iconButton(Icons.REFRESH, "刷新", () -> storyStore.manualRefreshEpisodes()));
         col.addView(topBar);
 
         // Row 2: Full-width live status strip + right-aligned Clear Watched pill (zero title crowding)
@@ -432,9 +432,13 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             shelfSubTv.setTextColor(UiKit.WARN_AMBER);
         } else if (storyStore.isHfRemoteMode()) {
             String host = storyStore.getActiveHfHost();
+            int cd = storyStore.getCoolingDownDownloadCount();
+            String cdStr = cd > 0
+                    ? (" · 暂缓 " + cd + " 集" + (TextUtils.isEmpty(storyStore.getLastDownloadError()) ? "" : (" (" + storyStore.getLastDownloadError() + ")")))
+                    : " · 点卡片即拉";
             shelfSubTv.setText("HF 远程 (" + (TextUtils.isEmpty(host) ? "云端" : host)
-                    + ") · 离线 " + offline + "/" + total + " 集 · 点卡片即拉");
-            shelfSubTv.setTextColor(UiKit.OK_GREEN);
+                    + ") · 离线 " + offline + "/" + total + " 集" + cdStr);
+            shelfSubTv.setTextColor(cd > 0 ? UiKit.WARN_AMBER : UiKit.OK_GREEN);
         } else if (storyStore.isOfflineMode()) {
             shelfSubTv.setText("离线模式 · 本地已缓存 " + offline + " 集可直接观看");
             shelfSubTv.setTextColor(UiKit.OK_GREEN);
