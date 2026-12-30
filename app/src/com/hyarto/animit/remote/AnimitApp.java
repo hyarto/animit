@@ -26,6 +26,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     HqFetcher hqFetcher;
     LocalSrEngine localSr;
     AutoSaveManager autoSave;
+    StoryStore storyStore;
 
     volatile boolean remoteOnline = false;
     volatile boolean remoteSyncing = false;
@@ -70,6 +71,12 @@ public final class AnimitApp extends Application implements SyncManager.Listener
                 prefs.getSrServerUrl()
         );
         localSr.setExternalBacklogSupplier(() -> autoSave != null ? autoSave.getSrQueueBacklog() : 0);
+        storyStore = new StoryStore(this, prefs, ui);
+        storyStore.addListener(() -> {
+            BackgroundWorkService.syncState(AnimitApp.this);
+            notifyUiState();
+        });
+        storyStore.refreshEpisodes();
         sync.registerWifiCallback();
     }
 
@@ -99,7 +106,8 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     boolean isWorkingNow() {
         return remoteSyncing
                 || (autoSave != null && autoSave.isWorking())
-                || (localSr != null && localSr.isBusy());
+                || (localSr != null && localSr.isBusy())
+                || (storyStore != null && storyStore.getDownloadingCount() > 0);
     }
 
     boolean hasActiveForegroundWork() {
@@ -119,6 +127,10 @@ public final class AnimitApp extends Application implements SyncManager.Listener
         } else if (localSr != null && localSr.getActiveProgress() != null) {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(localSr.getActiveProgress());
+        }
+        if (storyStore != null && storyStore.getDownloadingCount() > 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("自动离线下载 ").append(storyStore.getDownloadingCount()).append(" 集剧集");
         }
         if (sb.length() == 0) {
             if (bgKeepAlive) {

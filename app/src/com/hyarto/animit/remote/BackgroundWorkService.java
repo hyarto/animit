@@ -37,6 +37,7 @@ public final class BackgroundWorkService extends Service {
             AnimitApp app = getApp();
             if (app == null || !app.bgKeepAlive) return;
             app.sync.syncNow(false);
+            if (app.storyStore != null) app.storyStore.refreshEpisodes();
             if (app.autoSave.isAutoSaveOnMark() && app.store.autoSaveQueueSize() > 0) {
                 app.autoSave.triggerQueue(false);
             }
