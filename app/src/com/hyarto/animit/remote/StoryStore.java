@@ -114,6 +114,7 @@ final class StoryStore {
         boolean starred = false;
         String backend = "";
         String llmModel = "";
+        double createdAt = 0.0;
         final List<PanelData> panels = new ArrayList<>();
 
         boolean isActive() {
@@ -166,6 +167,7 @@ final class StoryStore {
 
     private volatile boolean offlineMode = false;
     private volatile boolean audioAutoPlay = true;
+    private volatile boolean sortOldestFirst = false;
 
     StoryStore(Context appCtx, AppPrefs prefs, Handler ui) {
         this.appCtx = appCtx.getApplicationContext();
@@ -173,6 +175,7 @@ final class StoryStore {
         this.ui = ui;
         this.sp = this.appCtx.getSharedPreferences("animit_story_theater", Context.MODE_PRIVATE);
         this.audioAutoPlay = sp.getBoolean("audio_autoplay", true);
+        this.sortOldestFirst = sp.getBoolean("story_oldest_first", false);
 
         Set<String> sw = sp.getStringSet("watched_ids", null);
         if (sw != null) watchedIds.addAll(sw);
@@ -228,6 +231,14 @@ final class StoryStore {
 
     // --------------------------------------------------------- Accessors
     boolean isAudioAutoPlay() { return audioAutoPlay; }
+
+    boolean isSortOldestFirst() { return sortOldestFirst; }
+
+    void setSortOldestFirst(boolean oldestFirst) {
+        this.sortOldestFirst = oldestFirst;
+        sp.edit().putBoolean("story_oldest_first", oldestFirst).apply();
+        notifyListeners();
+    }
 
     void setAudioAutoPlay(boolean on) {
         audioAutoPlay = on;
@@ -496,6 +507,10 @@ final class StoryStore {
                 if (ep != null) out.add(ep);
             }
         }
+        java.util.Collections.sort(out, (a, b) -> {
+            int c = Double.compare(b.createdAt, a.createdAt);
+            return c != 0 ? c : b.id.compareTo(a.id);
+        });
         return out;
     }
 
@@ -503,7 +518,7 @@ final class StoryStore {
     void refreshEpisodes() {
         ioPool.execute(() -> {
             try {
-                String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories?limit=80", null, 8000);
+                String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories?limit=200", null, 8000);
                 JSONObject root = new JSONObject(json);
                 JSONArray epsArr = root.optJSONArray("episodes");
                 JSONObject stObj = root.optJSONObject("status");
@@ -923,6 +938,7 @@ final class StoryStore {
         ep.episodeNum = o.optInt("episode_num", 1);
         ep.starred = o.optBoolean("starred", false);
         ep.backend = o.optString("backend", "");
+        ep.createdAt = o.optDouble("created_at", 0.0);
         ep.llmModel = o.optString("llm_model", "");
 
         JSONArray pa = o.optJSONArray("panels");

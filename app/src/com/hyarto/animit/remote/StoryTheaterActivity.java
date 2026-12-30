@@ -66,6 +66,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     private TextView clearCacheBtn;
     private TextView composeToggleBtn;
     private final TextView[] filterPills = new TextView[4];
+    private TextView sortPill;
     private LinearLayout composerCard;
     private LinearLayout presetRow;
     private EditText themeInput;
@@ -220,6 +221,11 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             filterPills[i] = fp;
             uiKit.addChip(filterRow, fp);
         }
+        sortPill = uiKit.pill("⇅ 最新", CARD_GLASS2, GOLD, () -> {
+            storyStore.setSortOldestFirst(!storyStore.isSortOldestFirst());
+        });
+        sortPill.setTextSize(12f);
+        uiKit.addChip(filterRow, sortPill);
         fScroll.addView(filterRow);
         LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -428,6 +434,15 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             clearCacheBtn.setVisibility(View.GONE);
         }
 
+        if (sortPill != null) {
+            boolean asc = storyStore.isSortOldestFirst();
+            sortPill.setText(asc ? "⇅ 顺看" : "⇅ 最新");
+            sortPill.setBackground(uiKit.ripple(
+                    asc ? uiKit.gradient(20, GOLD_DEEP, GOLD) : glassBox(CARD_GLASS2, BORDER_SUBTLE, 20), 20));
+            sortPill.setTextColor(asc ? 0xFF14100a : GOLD);
+            sortPill.setTypeface(asc ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+
         // Build filtered list
         List<StoryStore.EpisodeData> filtered = new ArrayList<>();
         for (StoryStore.EpisodeData ep : all) {
@@ -466,7 +481,11 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         }
         shelfEmptyTv.setVisibility(View.GONE);
 
-        // Hero Spotlight card for latest unwatched ready episode
+        if (storyStore.isSortOldestFirst()) {
+            java.util.Collections.reverse(filtered);
+        }
+
+        // Hero Spotlight card for next unwatched ready episode (respects 顺看 / 最新 order)
         StoryStore.EpisodeData hero = null;
         if (activeFilter == FILTER_ALL || activeFilter == FILTER_UNWATCHED) {
             for (StoryStore.EpisodeData ep : filtered) {
