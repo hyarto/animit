@@ -36,6 +36,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] One selected-chip look (`UiKit.chipState`) on feed, filter sheet, salon, wishlist, SR lab; snapshot harness covers tabs + settings
 
 ## Next: needs a real phone (ideally the Fold6)
+- [ ] Step 2 feel check: tab switch motion, settings switches / segmented control, IME hiding the nav bar (API 30+)
 - [ ] `bash app/build_apk.sh` with NDK + QAIRT (only javac/aapt2/d8 verified in the sandbox)
 - [ ] Feel check: hero open/close, stagger entrances, sheet drag vs. ScrollView, predictive-back / activity transitions
 - [ ] Gesture thresholds (600dp/s flick, 72dp page, 90dp dismiss)
@@ -44,7 +45,10 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 ## Ideas not done
 - Header collapses while scrolling the feed
 - Viewer: neighbour image follows the finger (real pager) instead of exit/enter
-- Replace AlertDialogs in Wishlist / Theater with SheetLayer menus
+- Replace AlertDialogs in Wishlist / Theater / Settings with SheetLayer menus
+- Wishlist as an in-shell sub-page of 沙龙
 
 ## Log
 - Polish pass: foundations, feed, viewer, story/reader/wishlist/SR, gesture regressions in `tools/snapshot`.
+- UI step 2 (v2.12.0): bottom nav, pull-on-any-screen fix, settings page, unified chip style,
+  `tools/setup_env.sh`, `tools/build_slim_apk.sh`. Snapshot harness: 3 tests, all passing.
