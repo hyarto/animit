@@ -609,7 +609,11 @@ final class ViewerController {
     private void step(int delta) {
         if (viewerClosing || viewerIndex < 0) return;
         List<FeedItem> items = host.getDisplayItems();
-        int nextIdx = viewerIndex + delta;
+        FeedItem shownItem = viewerItem;
+        boolean removedFromList = shownItem != null && (viewerIndex >= items.size()
+                || !shownItem.id.equals(items.get(viewerIndex).id));
+        // Unmarked while browsing "Marked": the following item has already slid into this index.
+        final int nextIdx = removedFromList && delta > 0 ? viewerIndex : viewerIndex + delta;
         if (nextIdx < 0 || nextIdx >= items.size()) {
             if (haptics != null) haptics.paperSnapBack();
             resetDragTransform(true);

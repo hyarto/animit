@@ -10,6 +10,7 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -81,6 +82,8 @@ final class SheetLayer extends FrameLayout {
     void dismiss() {
         if (!open) return;
         open = false;
+        InputMethodManager ime = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (ime != null) ime.hideSoftInputFromWindow(getWindowToken(), 0);
         animateTo(hiddenOffset(), 200, () -> setVisibility(GONE));
     }
 

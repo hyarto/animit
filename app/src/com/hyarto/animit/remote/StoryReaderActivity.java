@@ -547,6 +547,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                         return true;
                     }
                     settleImage();
+                    return true; // a drag that fell short is not a tap
                 }
                 if (dt < 380) {
                     int w = Math.max(1, root.getWidth());

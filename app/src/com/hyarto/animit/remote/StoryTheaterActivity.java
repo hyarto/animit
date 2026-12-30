@@ -120,6 +120,11 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         ui.removeCallbacks(pollTick);
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        ui.post(this::renderAll); // fold / rotate: card sizes depend on the window width
+    }
+
     @Override public void onStoryStoreChanged() {
         renderAll();
         ui.removeCallbacks(pollTick);
