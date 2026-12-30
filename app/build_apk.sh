@@ -18,7 +18,7 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml --auto-add-overlay -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 32 --version-name 2.10.3 \
+  --version-code 33 --version-name 2.11.0 \
   -o build/base.apk
 
 # 3. Java -> DEX
