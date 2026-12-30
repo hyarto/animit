@@ -424,11 +424,17 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         // Subtitle live status
         if (dl > 0) {
-            shelfSubTv.setText("后台自动缓存新剧中 (" + dl + " 集排队) · 已离线 " + offline + " 集");
+            String pfx = storyStore.isHfRemoteMode() ? "HF 流式缓存中 (" : "后台自动缓存新剧中 (";
+            shelfSubTv.setText(pfx + dl + " 集排队) · 已离线 " + offline + " 集");
             shelfSubTv.setTextColor(UiKit.WARN_AMBER);
         } else if (storyStore.hasActiveEpisode()) {
             shelfSubTv.setText("正在拍片中 · 已离线 " + offline + " 集");
             shelfSubTv.setTextColor(UiKit.WARN_AMBER);
+        } else if (storyStore.isHfRemoteMode()) {
+            String host = storyStore.getActiveHfHost();
+            shelfSubTv.setText("HF 远程 (" + (TextUtils.isEmpty(host) ? "云端" : host)
+                    + ") · 离线 " + offline + "/" + total + " 集 · 点卡片即拉");
+            shelfSubTv.setTextColor(UiKit.OK_GREEN);
         } else if (storyStore.isOfflineMode()) {
             shelfSubTv.setText("离线模式 · 本地已缓存 " + offline + " 集可直接观看");
             shelfSubTv.setTextColor(UiKit.OK_GREEN);
@@ -481,7 +487,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
         }
 
         // Store callbacks arrive often (downloads, polling); only rebuild when something visible changed.
-        String viewKey = activeFilter + "/" + activeSection + "/" + storyStore.isSortOldestFirst();
+        String viewKey = activeFilter + "/" + activeSection + "/" + storyStore.isSortOldestFirst() + "/" + storyStore.getActiveSource();
         StringBuilder sig = new StringBuilder(viewKey).append(act.getResources().getDisplayMetrics().widthPixels);
         for (StoryStore.EpisodeData ep : filtered) {
             sig.append('|').append(ep.id).append(ep.status).append(ep.title).append(ep.summary)
@@ -633,7 +639,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         topRow.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
-        String stateTxt = dl ? "缓存中…" : (cached ? "离线秒开" : "点击播放");
+        String stateTxt = dl ? "流式拉取中…" : (cached ? "离线秒开" : (ep.isRemoteHfOnly() ? "HF 云端拉取" : "点击播放"));
         TextView stPill = uiKit.tv(stateTxt, 10.5f, cached ? UiKit.OK_GREEN : (dl ? UiKit.WARN_AMBER : Color.WHITE));
         stPill.setPadding(uiKit.dp(8), uiKit.dp(3), uiKit.dp(8), uiKit.dp(3));
         stPill.setBackground(glassBox(0xAA10101a, UiKit.HAIRLINE, 12));
@@ -704,7 +710,7 @@ final class TheaterPage extends Page implements StoryStore.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         if (!bindCoverImage(ep, cover, Math.max(360, cardW))) {
-            TextView wait = uiKit.tv(ep.isActive() ? "拍摄中…" : ("error".equals(ep.status) ? "出错" : "暂无封面"),
+            TextView wait = uiKit.tv(ep.isActive() ? "拍摄中…" : ("error".equals(ep.status) ? "出错" : (ep.isRemoteHfOnly() ? "HF 云端待下" : "暂无封面")),
                     13.5f, UiKit.MUTED);
             wait.setGravity(Gravity.CENTER);
             card.addView(wait, new FrameLayout.LayoutParams(
@@ -792,9 +798,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             sub = !TextUtils.isEmpty(ep.error) ? ep.error : "生成失败";
         } else {
             long bsz = storyStore.getBundleBytes(ep.id);
-            sub = ep.readyPanels + "格"
+            int pCnt = ep.readyPanels > 0 ? ep.readyPanels : ep.panelCount;
+            sub = pCnt + "格"
                     + (ep.hasAudio ? " · 伴读" : "")
-                    + (cached ? String.format(Locale.US, " · 离线 %.1fM", bsz / 1048576.0) : "");
+                    + (cached ? String.format(Locale.US, " · 离线 %.1fM", bsz / 1048576.0)
+                            : (ep.isRemoteHfOnly() ? " · HF 云端" : ""));
         }
         TextView metaTv = uiKit.tv(sub, 10.5f, ep.isActive() ? UiKit.WARN_AMBER : (cached ? UiKit.OK_GREEN : 0xFFbdbcd4));
         metaTv.setMaxLines(1);
@@ -898,7 +906,8 @@ final class TheaterPage extends Page implements StoryStore.Listener {
                 Toast.makeText(act, "已清理本集手机缓存", Toast.LENGTH_SHORT).show();
             });
         } else if (!cached && !ep.isActive() && !TextUtils.isEmpty(ep.bundleUrl)) {
-            menu.add(Icons.DOWNLOAD, "立即下载离线 Bundle", () -> {
+            String dlLbl = ep.isRemoteHfOnly() ? "从 HF 流式下载本集（仅下音图）" : "立即下载离线 Bundle";
+            menu.add(Icons.DOWNLOAD, dlLbl, () -> {
                 storyStore.forceDownloadBundle(ep.id, ep.bundleUrl, null);
                 Toast.makeText(act, "已加入后台离线下载队列", Toast.LENGTH_SHORT).show();
             });
@@ -908,9 +917,11 @@ final class TheaterPage extends Page implements StoryStore.Listener {
             menu.add(Icons.REFRESH, "标为未看", () -> storyStore.markUnwatched(ep.id));
         }
 
-        menu.addDestructive(Icons.TRASH, "从服务器彻底删除", () -> storyStore.deleteEpisodeAsync(ep.id,
-                () -> Toast.makeText(act, "已删除剧集", Toast.LENGTH_SHORT).show(),
-                (x, err) -> Toast.makeText(act, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
+        if (storyStore.getActiveSource() == StoryStore.ACTIVE_SOURCE_LAN) {
+            menu.addDestructive(Icons.TRASH, "从服务器彻底删除", () -> storyStore.deleteEpisodeAsync(ep.id,
+                    () -> Toast.makeText(act, "已删除剧集", Toast.LENGTH_SHORT).show(),
+                    (x, err) -> Toast.makeText(act, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
+        }
         menu.show();
     }
 }

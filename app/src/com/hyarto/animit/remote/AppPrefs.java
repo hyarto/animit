@@ -7,6 +7,16 @@ import android.content.SharedPreferences;
 final class AppPrefs {
     static final String DEFAULT_SERVER_URL = "http://192.168.124.16:18090";
 
+    static final int STORY_SOURCE_AUTO = 0; // LAN first, fallback to HF remote
+    static final int STORY_SOURCE_LAN = 1;  // LAN only
+    static final int STORY_SOURCE_HF = 2;   // Force HF remote
+
+    static final String DEFAULT_HF_ENDPOINT = "https://huggingface.co";
+    static final String FALLBACK_HF_ENDPOINT = "https://hf-mirror.com";
+    static final String DEFAULT_HF_REPO = "kelinslovk/lyra-salon-archive";
+
+    static final int[] HF_AUTO_PULL_LIMITS = new int[]{0, 3, 10, -1};
+
     private final SharedPreferences sp;
 
     AppPrefs(Context ctx) {
@@ -19,6 +29,63 @@ final class AppPrefs {
 
     void setServerUrl(String url) {
         sp.edit().putString("server_url", SyncManager.normUrl(url)).apply();
+    }
+
+    int getStorySourceMode() {
+        return Math.max(STORY_SOURCE_AUTO, Math.min(STORY_SOURCE_HF,
+                sp.getInt("story_source_mode", STORY_SOURCE_AUTO)));
+    }
+
+    void setStorySourceMode(int mode) {
+        int safe = Math.max(STORY_SOURCE_AUTO, Math.min(STORY_SOURCE_HF, mode));
+        sp.edit().putInt("story_source_mode", safe).apply();
+    }
+
+    static String normHfEndpoint(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return DEFAULT_HF_ENDPOINT;
+        if (!s.startsWith("http://") && !s.startsWith("https://")) {
+            s = "https://" + s;
+        }
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s.isEmpty() ? DEFAULT_HF_ENDPOINT : s;
+    }
+
+    String getHfEndpoint() {
+        return normHfEndpoint(sp.getString("story_hf_endpoint", DEFAULT_HF_ENDPOINT));
+    }
+
+    void setHfEndpoint(String url) {
+        sp.edit().putString("story_hf_endpoint", normHfEndpoint(url)).apply();
+    }
+
+    String getHfRepoId() {
+        String r = sp.getString("story_hf_repo", DEFAULT_HF_REPO);
+        r = r == null ? "" : r.trim();
+        while (r.startsWith("/")) r = r.substring(1);
+        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
+        return r.isEmpty() ? DEFAULT_HF_REPO : r;
+    }
+
+    void setHfRepoId(String repo) {
+        String r = repo == null ? "" : repo.trim();
+        while (r.startsWith("/")) r = r.substring(1);
+        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
+        sp.edit().putString("story_hf_repo", r.isEmpty() ? DEFAULT_HF_REPO : r).apply();
+    }
+
+    int getHfAutoPullIndex() {
+        return Math.max(0, Math.min(HF_AUTO_PULL_LIMITS.length - 1,
+                sp.getInt("story_hf_autopull_idx", 1))); // default: 3 newest episodes
+    }
+
+    void setHfAutoPullIndex(int idx) {
+        int safe = Math.max(0, Math.min(HF_AUTO_PULL_LIMITS.length - 1, idx));
+        sp.edit().putInt("story_hf_autopull_idx", safe).apply();
+    }
+
+    int getHfAutoPullLimit() {
+        return HF_AUTO_PULL_LIMITS[getHfAutoPullIndex()];
     }
 
     String getSrServerUrl() {

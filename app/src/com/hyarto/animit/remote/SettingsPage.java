@@ -23,7 +23,7 @@ import java.util.concurrent.ExecutorService;
  * Bottom-nav settings page: status overview followed by grouped cards.
  * Keeps heavy file operations (e.g. clearUnmarkedCache) off the UI thread.
  */
-final class SettingsPage extends Page {
+final class SettingsPage extends Page implements StoryStore.Listener {
     interface Host {
         void onDataChanged();
         void onStatusRefreshNeeded();
@@ -44,10 +44,10 @@ final class SettingsPage extends Page {
     private PulseDot dot;
     private TextView connTitle, connSub, cacheValue, statCached, statUnseen, statMarked;
     private GradientBar cacheBar;
-    private EditText urlIn, srUrlIn;
-    private SettingsKit.Row workerRow, prefRow, autoSaveRow, autoSrRow, fallbackRow, preferLocalRow,
+    private EditText urlIn, srUrlIn, hfUrlIn;
+    private SettingsKit.Row workerRow, prefRow, hfRepoRow, hfStatusRow, autoSaveRow, autoSrRow, fallbackRow, preferLocalRow,
             modelRow, keepAliveRow;
-    private SettingsKit.Segments powerSeg, hapticSeg;
+    private SettingsKit.Segments storySourceSeg, hfAutoPullSeg, powerSeg, hapticSeg;
     private TextView powerStatus, failedList;
     private LinearLayout failedBlock;
     private boolean remotePrefEnabled = false;
@@ -86,6 +86,7 @@ final class SettingsPage extends Page {
 
         buildOverview(body);
         buildSync(body);
+        buildStoryRemote(body);
         buildAutoSave(body);
         buildLocalSr(body);
         buildBackground(body);
@@ -101,12 +102,22 @@ final class SettingsPage extends Page {
     @Override void onShow() {
         if (!urlIn.hasFocus()) urlIn.setText(sync.getServerUrl());
         if (!srUrlIn.hasFocus()) srUrlIn.setText(autoSave.getSrServerUrl());
+        if (hfUrlIn != null && !hfUrlIn.hasFocus()) hfUrlIn.setText(prefs.getHfEndpoint());
+        if (app.storyStore != null) app.storyStore.addListener(this);
         refresh();
         sync.fetchPreferenceAsync((ok, en, sum) -> ui.post(() -> {
             if (ok) remotePrefEnabled = en;
             prefRow.checked(remotePrefEnabled);
             prefRow.sub(sum);
         }));
+    }
+
+    @Override void onHide() {
+        if (app.storyStore != null) app.storyStore.removeListener(this);
+    }
+
+    @Override public void onStoryStoreChanged() {
+        refresh();
     }
 
     // --------------------------------------------------------- Sections
@@ -179,6 +190,73 @@ final class SettingsPage extends Page {
                     prefRow.sub(sum);
                     if (!ok) toast(sum);
                 })));
+    }
+
+    private void buildStoryRemote(LinearLayout body) {
+        LinearLayout card = kit.section(body, "Lyra 沙龙远程源 (HuggingFace)");
+        LinearLayout modeBlock = kit.block(card);
+        TextView ml = uiKit.tv("沙龙来源策略（自动模式在局域网离线时无缝切 HF 公开源）", 12f, UiKit.MUTED);
+        ml.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
+        modeBlock.addView(ml);
+        storySourceSeg = kit.segments(modeBlock, new String[]{"自动", "仅局域网", "HF 远程"}, mode -> {
+            prefs.setStorySourceMode(mode);
+            storySourceSeg.select(mode);
+            if (app.storyStore != null) app.storyStore.refreshEpisodes();
+            refresh();
+        });
+
+        hfUrlIn = kit.urlField(kit.block(card), "HF 源地址（自动在官方与 hf-mirror 间备援）",
+                prefs.getHfEndpoint(), "保存并同步", () -> {
+                    String nu = AppPrefs.normHfEndpoint(hfUrlIn.getText().toString());
+                    hfUrlIn.setText(nu);
+                    prefs.setHfEndpoint(nu);
+                    if (app.storyStore != null) app.storyStore.resetHfCursorAndRefresh();
+                    toast("正在从 " + nu + " 同步沙龙目录");
+                });
+
+        hfRepoRow = kit.action(card, Icons.GLOBE, "公开数据集仓库", prefs.getHfRepoId(), this::editHfRepo);
+
+        LinearLayout pullBlock = kit.block(card);
+        TextView pl = uiKit.tv("HF 远程自动预拉上限（跳过无损原图，单集仅约 3-5 MB）", 12f, UiKit.MUTED);
+        pl.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
+        pullBlock.addView(pl);
+        hfAutoPullSeg = kit.segments(pullBlock, new String[]{"手动", "最新 3 集", "最新 10 集", "全部"}, idx -> {
+            prefs.setHfAutoPullIndex(idx);
+            hfAutoPullSeg.select(idx);
+            if (app.storyStore != null) app.storyStore.enqueueAutoDownloads();
+            refresh();
+        });
+
+        hfStatusRow = kit.action(card, Icons.THEATER, "书架状态与增量游标", "", () -> {
+            if (app.storyStore != null) {
+                app.storyStore.resetHfCursorAndRefresh();
+                toast("已重置 ETag 游标并强制刷新沙龙目录");
+            }
+        });
+    }
+
+    private void editHfRepo() {
+        EditText input = new EditText(act);
+        input.setText(prefs.getHfRepoId());
+        input.setSingleLine(true);
+        input.setSelection(input.getText().length());
+        int pad = uiKit.dp(16);
+        FrameLayout wrap = new FrameLayout(act);
+        wrap.setPadding(pad, uiKit.dp(8), pad, 0);
+        wrap.addView(input);
+        new AlertDialog.Builder(act)
+                .setTitle("HuggingFace 沙龙仓库")
+                .setMessage("填写 owner/repo（默认公开只读，免 Token）")
+                .setView(wrap)
+                .setPositiveButton("保存", (d, w) -> {
+                    String val = input.getText().toString().trim();
+                    prefs.setHfRepoId(val);
+                    if (app.storyStore != null) app.storyStore.resetHfCursorAndRefresh();
+                    refresh();
+                    toast("已切换仓库：" + prefs.getHfRepoId());
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void buildAutoSave(LinearLayout body) {
@@ -338,6 +416,13 @@ final class SettingsPage extends Page {
         preferLocalRow.checked(autoSave.isPreferLocalSr());
         keepAliveRow.checked(app.bgKeepAlive);
         hapticSeg.select(haptics.getLevel());
+        if (storySourceSeg != null) storySourceSeg.select(prefs.getStorySourceMode());
+        if (hfAutoPullSeg != null) hfAutoPullSeg.select(prefs.getHfAutoPullIndex());
+        if (hfRepoRow != null) hfRepoRow.sub(prefs.getHfRepoId());
+        if (hfStatusRow != null && app.storyStore != null) {
+            hfStatusRow.sub(app.storyStore.getStatusSummaryLine());
+            hfStatusRow.sub.setTextColor(app.storyStore.isOfflineMode() ? UiKit.MUTED : UiKit.OK_GREEN);
+        }
 
         modelRow.sub(app.localSr.getModelStatusLine());
         modelRow.sub.setTextColor(app.localSr.hasAllModels() ? UiKit.OK_GREEN : UiKit.WARN_AMBER);

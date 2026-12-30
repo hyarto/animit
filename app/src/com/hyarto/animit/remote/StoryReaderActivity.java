@@ -114,6 +114,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
             finish();
             return;
         }
+        currentPanelIdx = storyStore.getSavedPanelIdx(epId);
 
         setContentView(buildUi());
         loadEpisode();
@@ -175,7 +176,9 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
         if (sum != null && !sum.isActive() && !TextUtils.isEmpty(sum.bundleUrl)) {
             readerImagePlaceholder.setVisibility(View.VISIBLE);
-            readerImagePlaceholder.setText("正在打包下载整集 Bundle（高清图 + Lyra 语音）…");
+            readerImagePlaceholder.setText(sum.isRemoteHfOnly()
+                    ? "正在从 HF 流式拉取本集（仅下音图，跳过无损原图）…"
+                    : "正在打包下载整集 Bundle（高清图 + Lyra 语音）…");
             storyStore.forceDownloadBundle(epId, sum.bundleUrl, (unpacked, err) -> {
                 if (isFinishing()) return;
                 if (unpacked != null && !unpacked.panels.isEmpty()) {
@@ -691,6 +694,9 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         boolean isLast = (currentPanelIdx == ep.panels.size() - 1);
         if (isLast && !ep.isActive()) {
             storyStore.markWatched(ep.id);
+            storyStore.savePanelIdx(ep.id, 0);
+        } else if (!ep.isActive()) {
+            storyStore.savePanelIdx(ep.id, currentPanelIdx);
         }
 
         boolean localBundled = storyStore.isBundleCached(ep.id);

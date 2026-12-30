@@ -13,20 +13,28 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,11 +43,17 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Process-wide singleton (owned by AnimitApp) managing Lyra Story Theater episodes,
- * automatic background bundle downloads (WebP + Lyra MP3), watched tracking, and
- * star-protected local cache persistence across MainActivity, StoryTheaterActivity,
- * and StoryReaderActivity.
+ * automatic LAN / HuggingFace remote catalog sync with ETag + (created_at, ep_id) cursor,
+ * streaming tar downloads that early-abort before heavy raw/ PNGs, watched/panel tracking,
+ * and star-protected local cache persistence.
  */
 final class StoryStore {
+    static final int ACTIVE_SOURCE_OFFLINE = 0;
+    static final int ACTIVE_SOURCE_LAN = 1;
+    static final int ACTIVE_SOURCE_HF = 2;
+
+    static final String HF_SCHEME = "hf://";
+
     interface Listener {
         void onStoryStoreChanged();
     }
@@ -110,6 +124,7 @@ final class StoryStore {
         String bundleUrl = "";
         long bundleBytes = 0;
         boolean hfArchived = false;
+        String hfPath = "";
         int episodeNum = 1;
         boolean starred = false;
         String backend = "";
@@ -124,11 +139,15 @@ final class StoryStore {
         }
 
         boolean isReady() {
-            return "ready".equals(status) && readyPanels > 0;
+            return "ready".equals(status) && (readyPanels > 0 || panelCount > 0);
         }
 
         boolean isLyraAuthored() {
             return author != null && author.toLowerCase(Locale.US).contains("lyra");
+        }
+
+        boolean isRemoteHfOnly() {
+            return bundleUrl != null && bundleUrl.startsWith(HF_SCHEME);
         }
     }
 
@@ -155,6 +174,7 @@ final class StoryStore {
     private final ExecutorService bundlePool = Executors.newSingleThreadExecutor();
     private final File mediaCacheDir;
     private final File bundlesDir;
+    private final File hfIndexCacheFile;
     private final LruCache<String, Bitmap> memCache;
 
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -166,6 +186,11 @@ final class StoryStore {
     private final Set<String> activeDownloads = Collections.synchronizedSet(new HashSet<>());
 
     private volatile boolean offlineMode = false;
+    private volatile int activeSource = ACTIVE_SOURCE_OFFLINE;
+    private volatile String activeHfHost = "";
+    private volatile boolean lastHfNotModified = false;
+    private volatile int lastHfNewCount = 0;
+    private volatile String lastSyncError = "";
     private volatile boolean audioAutoPlay = true;
     private volatile boolean sortOldestFirst = false;
 
@@ -188,6 +213,7 @@ final class StoryStore {
         if (!mediaCacheDir.exists()) mediaCacheDir.mkdirs();
         this.bundlesDir = new File(this.appCtx.getFilesDir(), "story_bundles");
         if (!bundlesDir.exists()) bundlesDir.mkdirs();
+        this.hfIndexCacheFile = new File(this.appCtx.getFilesDir(), "story_hf_index.jsonl");
 
         int maxKb = (int) Math.min(32 * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L);
         this.memCache = new LruCache<String, Bitmap>(Math.max(8 * 1024, maxKb)) {
@@ -197,8 +223,8 @@ final class StoryStore {
         };
 
         seedDefaultPresets();
-        // Seed list immediately from offline bundles so cold start has instant UI
-        episodes.addAll(listOfflineBundledEpisodes());
+        // Seed list immediately from offline bundles + cached HF catalog so cold start has instant UI
+        episodes.addAll(buildOfflineUnion(readCachedHfCatalog()));
     }
 
     private void seedDefaultPresets() {
@@ -246,6 +272,69 @@ final class StoryStore {
     }
 
     boolean isOfflineMode() { return offlineMode; }
+
+    int getActiveSource() { return activeSource; }
+
+    boolean isHfRemoteMode() { return activeSource == ACTIVE_SOURCE_HF; }
+
+    String getActiveHfHost() { return activeHfHost; }
+
+    boolean isLastHfNotModified() { return lastHfNotModified; }
+
+    int getLastHfNewCount() { return lastHfNewCount; }
+
+    double getHfCursorTs() {
+        return Double.longBitsToDouble(sp.getLong("hf_cursor_ts_bits", 0L));
+    }
+
+    private void updateHfCursorTs(double maxCreatedAt) {
+        if (maxCreatedAt <= 0.0) return;
+        double cur = getHfCursorTs();
+        if (maxCreatedAt > cur) {
+            sp.edit().putLong("hf_cursor_ts_bits", Double.doubleToRawLongBits(maxCreatedAt)).apply();
+        }
+    }
+
+    void resetHfCursorAndRefresh() {
+        sp.edit()
+                .remove("hf_index_etag")
+                .remove("hf_index_repo")
+                .remove("hf_cursor_ts_bits")
+                .apply();
+        refreshEpisodes();
+    }
+
+    String getStatusSummaryLine() {
+        int total = getEpisodeCount();
+        int offline = getOfflineCount();
+        if (activeSource == ACTIVE_SOURCE_LAN) {
+            return "局域网直连 · 共 " + total + " 集 · 本地离线 " + offline + " 集";
+        }
+        if (activeSource == ACTIVE_SOURCE_HF) {
+            String host = TextUtils.isEmpty(activeHfHost) ? "HF" : activeHfHost;
+            String etagNote = lastHfNotModified ? "ETag 命中 0B"
+                    : (lastHfNewCount > 0 ? ("新发现 " + lastHfNewCount + " 集") : "目录已同步");
+            return "HF 远程 (" + host + ") · " + etagNote + " · 离线 " + offline + "/" + total;
+        }
+        if (!TextUtils.isEmpty(lastSyncError)) {
+            return "离线模式 · 本地 " + offline + " 集 · " + lastSyncError;
+        }
+        return "离线模式 · 本地已缓存 " + offline + " 集";
+    }
+
+    int getSavedPanelIdx(String epId) {
+        if (TextUtils.isEmpty(epId)) return 0;
+        return Math.max(0, sp.getInt("panel_pos_" + epId, 0));
+    }
+
+    void savePanelIdx(String epId, int idx) {
+        if (TextUtils.isEmpty(epId)) return;
+        if (idx <= 0) {
+            sp.edit().remove("panel_pos_" + epId).apply();
+        } else {
+            sp.edit().putInt("panel_pos_" + epId, idx).apply();
+        }
+    }
 
     synchronized List<PresetInfo> getPresetsSnapshot() {
         return new ArrayList<>(presets);
@@ -378,6 +467,10 @@ final class StoryStore {
             File f = new File(dir, base);
             if (f.isFile()) return f;
         }
+        if (p.idx > 0) {
+            File f = new File(dir, String.format(Locale.US, "panel_%02d.webp", p.idx));
+            if (f.isFile()) return f;
+        }
         return null;
     }
 
@@ -391,6 +484,10 @@ final class StoryStore {
         if (!TextUtils.isEmpty(p.audioUrl)) {
             String base = p.audioUrl.substring(p.audioUrl.lastIndexOf('/') + 1);
             File f = new File(dir, base);
+            if (f.isFile()) return f;
+        }
+        if (p.idx > 0) {
+            File f = new File(dir, String.format(Locale.US, "panel_%02d.mp3", p.idx));
             if (f.isFile()) return f;
         }
         return null;
@@ -491,6 +588,12 @@ final class StoryStore {
             byte[] raw = readFileBytes(mf);
             EpisodeData ep = parseEpisode(new JSONObject(new String(raw, StandardCharsets.UTF_8)));
             ep.starred = isStarred(ep.id);
+            if (ep.readyPanels <= 0 && !ep.panels.isEmpty()) {
+                ep.readyPanels = ep.panels.size();
+            }
+            if (!"ready".equals(ep.status) && !ep.panels.isEmpty()) {
+                ep.status = "ready";
+            }
             return ep;
         } catch (Throwable ignored) {
             return null;
@@ -507,89 +610,330 @@ final class StoryStore {
                 if (ep != null) out.add(ep);
             }
         }
-        java.util.Collections.sort(out, (a, b) -> {
-            int c = Double.compare(b.createdAt, a.createdAt);
-            return c != 0 ? c : b.id.compareTo(a.id);
-        });
+        sortEpisodesDesc(out);
         return out;
     }
 
-    // --------------------------------------------------------- Sync & Auto-Download
+    private static void sortEpisodesDesc(List<EpisodeData> list) {
+        Collections.sort(list, (a, b) -> {
+            int c = Double.compare(b.createdAt, a.createdAt);
+            return c != 0 ? c : b.id.compareTo(a.id);
+        });
+    }
+
+    private List<EpisodeData> buildOfflineUnion(List<EpisodeData> remoteCatalog) {
+        Map<String, EpisodeData> byId = new LinkedHashMap<>();
+        // Remote catalog provides full shelf + hfPath/bundleUrl for uncached episodes
+        if (remoteCatalog != null) {
+            for (EpisodeData ep : remoteCatalog) {
+                if (!TextUtils.isEmpty(ep.id)) byId.put(ep.id, ep);
+            }
+        }
+        // Local offline bundles always win on local readiness/bytes while preserving remote hfPath/bundleUrl
+        for (EpisodeData loc : listOfflineBundledEpisodes()) {
+            EpisodeData rem = byId.get(loc.id);
+            if (rem != null) {
+                if (TextUtils.isEmpty(loc.hfPath) && !TextUtils.isEmpty(rem.hfPath)) loc.hfPath = rem.hfPath;
+                if (TextUtils.isEmpty(loc.bundleUrl) && !TextUtils.isEmpty(rem.bundleUrl)) loc.bundleUrl = rem.bundleUrl;
+                if (rem.hfArchived) loc.hfArchived = true;
+            }
+            byId.put(loc.id, loc);
+        }
+        List<EpisodeData> merged = new ArrayList<>(byId.values());
+        sortEpisodesDesc(merged);
+        return merged;
+    }
+
+    private List<EpisodeData> readCachedHfCatalog() {
+        try {
+            if (!hfIndexCacheFile.isFile() || hfIndexCacheFile.length() < 4) return Collections.emptyList();
+            String raw = new String(readFileBytes(hfIndexCacheFile), StandardCharsets.UTF_8);
+            return parseHfIndexJsonl(raw);
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    // --------------------------------------------------------- Sync & Auto-Download (LAN <-> HF)
     void refreshEpisodes() {
         ioPool.execute(() -> {
-            try {
-                String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories?limit=200", null, 8000);
-                JSONObject root = new JSONObject(json);
-                JSONArray epsArr = root.optJSONArray("episodes");
-                JSONObject stObj = root.optJSONObject("status");
+            int mode = prefs.getStorySourceMode();
+            Exception lanErr = null;
 
-                List<EpisodeData> parsed = new ArrayList<>();
-                if (epsArr != null) {
-                    for (int i = 0; i < epsArr.length(); i++) {
-                        parsed.add(parseEpisode(epsArr.optJSONObject(i)));
+            // 1) Try LAN Box .16 first unless user forced HF remote mode
+            if (mode != AppPrefs.STORY_SOURCE_HF) {
+                try {
+                    String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories?limit=500", null, 4500, 8000);
+                    JSONObject root = new JSONObject(json);
+                    JSONArray epsArr = root.optJSONArray("episodes");
+                    JSONObject stObj = root.optJSONObject("status");
+
+                    List<EpisodeData> parsed = new ArrayList<>();
+                    double maxTs = 0.0;
+                    if (epsArr != null) {
+                        for (int i = 0; i < epsArr.length(); i++) {
+                            EpisodeData ep = parseEpisode(epsArr.optJSONObject(i));
+                            parsed.add(ep);
+                            if (ep.createdAt > maxTs) maxTs = ep.createdAt;
+                        }
                     }
-                }
-                List<PresetInfo> parsedPresets = new ArrayList<>();
-                if (stObj != null) {
-                    JSONArray pArr = stObj.optJSONArray("presets");
-                    if (pArr != null && pArr.length() > 0) {
-                        for (int i = 0; i < pArr.length(); i++) {
-                            JSONObject po = pArr.optJSONObject(i);
-                            if (po != null) {
-                                parsedPresets.add(new PresetInfo(
-                                        po.optString("id", ""),
-                                        po.optString("label", ""),
-                                        po.optString("kind", "story"),
-                                        po.optString("theme", "")
-                                ));
+                    List<PresetInfo> parsedPresets = new ArrayList<>();
+                    if (stObj != null) {
+                        JSONArray pArr = stObj.optJSONArray("presets");
+                        if (pArr != null && pArr.length() > 0) {
+                            for (int i = 0; i < pArr.length(); i++) {
+                                JSONObject po = pArr.optJSONObject(i);
+                                if (po != null) {
+                                    parsedPresets.add(new PresetInfo(
+                                            po.optString("id", ""),
+                                            po.optString("label", ""),
+                                            po.optString("kind", "story"),
+                                            po.optString("theme", "")
+                                    ));
+                                }
                             }
                         }
                     }
-                }
 
-                synchronized (this) {
-                    offlineMode = false;
-                    if (!parsedPresets.isEmpty()) {
-                        presets.clear();
-                        presets.addAll(parsedPresets);
+                    // Preserve any local-only offline bundles so nothing disappears on LAN switch
+                    Set<String> lanIds = new HashSet<>();
+                    for (EpisodeData e : parsed) lanIds.add(e.id);
+                    for (EpisodeData loc : listOfflineBundledEpisodes()) {
+                        if (!lanIds.contains(loc.id)) parsed.add(loc);
                     }
-                    boolean starChanged = false;
-                    for (EpisodeData ep : parsed) {
-                        if (ep.starred && starredIds.add(ep.id)) {
-                            recordFavoriteJournal(ep);
-                            starChanged = true;
-                        } else if (starredIds.contains(ep.id)) {
-                            ep.starred = true;
+                    sortEpisodesDesc(parsed);
+
+                    synchronized (this) {
+                        offlineMode = false;
+                        activeSource = ACTIVE_SOURCE_LAN;
+                        lastSyncError = "";
+                        if (!parsedPresets.isEmpty()) {
+                            presets.clear();
+                            presets.addAll(parsedPresets);
                         }
+                        applyStarMergeLocked(parsed);
+                        episodes.clear();
+                        episodes.addAll(parsed);
                     }
-                    if (starChanged) {
-                        sp.edit().putStringSet("starred_ids", new HashSet<>(starredIds)).apply();
-                    }
-                    episodes.clear();
-                    episodes.addAll(parsed);
+                    updateHfCursorTs(maxTs);
+                    enqueueAutoDownloads();
+                    notifyListeners();
+                    return;
+                } catch (Exception e) {
+                    lanErr = e;
                 }
-
-                enqueueAutoDownloads();
-                notifyListeners();
-            } catch (Exception e) {
-                synchronized (this) {
-                    offlineMode = true;
-                    if (episodes.isEmpty()) {
-                        episodes.addAll(listOfflineBundledEpisodes());
-                    }
-                }
-                notifyListeners();
             }
+
+            // 2) Fallback to HF remote catalog (in AUTO mode) or direct HF mode
+            if (mode == AppPrefs.STORY_SOURCE_AUTO || mode == AppPrefs.STORY_SOURCE_HF) {
+                try {
+                    refreshFromHfSync();
+                    return;
+                } catch (Exception hfErr) {
+                    lastSyncError = "HF 不可达";
+                }
+            } else if (lanErr != null) {
+                lastSyncError = "局域网未连接";
+            }
+
+            // 3) Pure offline fallback: keep local bundles + cached HF catalog
+            synchronized (this) {
+                offlineMode = true;
+                activeSource = ACTIVE_SOURCE_OFFLINE;
+                if (episodes.isEmpty()) {
+                    List<EpisodeData> fallback = buildOfflineUnion(readCachedHfCatalog());
+                    applyStarMergeLocked(fallback);
+                    episodes.addAll(fallback);
+                }
+            }
+            notifyListeners();
         });
+    }
+
+    private void applyStarMergeLocked(List<EpisodeData> list) {
+        boolean starChanged = false;
+        for (EpisodeData ep : list) {
+            if (ep.starred && starredIds.add(ep.id)) {
+                recordFavoriteJournal(ep);
+                starChanged = true;
+            } else if (starredIds.contains(ep.id)) {
+                ep.starred = true;
+            }
+        }
+        if (starChanged) {
+            sp.edit().putStringSet("starred_ids", new HashSet<>(starredIds)).apply();
+        }
+    }
+
+    private List<String> hfCandidateEndpoints() {
+        String primary = prefs.getHfEndpoint();
+        List<String> list = new ArrayList<>();
+        list.add(primary);
+        String alt = primary.contains("hf-mirror.com")
+                ? AppPrefs.DEFAULT_HF_ENDPOINT
+                : AppPrefs.FALLBACK_HF_ENDPOINT;
+        if (!alt.equalsIgnoreCase(primary)) list.add(alt);
+        return list;
+    }
+
+    private void refreshFromHfSync() throws Exception {
+        String repo = prefs.getHfRepoId();
+        String savedRepo = sp.getString("hf_index_repo", "");
+        String savedEtag = repo.equals(savedRepo) && hfIndexCacheFile.isFile()
+                ? sp.getString("hf_index_etag", "")
+                : "";
+
+        Exception lastErr = null;
+        String jsonlText = null;
+        String usedHost = "";
+        boolean notModified = false;
+
+        for (String base : hfCandidateEndpoints()) {
+            String url = base + "/datasets/" + repo + "/resolve/main/episodes_index.jsonl";
+            HttpURLConnection conn = null;
+            try {
+                Map<String, String> hdrs = new HashMap<>();
+                hdrs.put("Accept", "text/plain, application/json, */*");
+                if (!TextUtils.isEmpty(savedEtag)) {
+                    hdrs.put("If-None-Match", savedEtag);
+                }
+                conn = openHttpFollowRedirects(url, hdrs, 8000, 15000);
+                int code = conn.getResponseCode();
+                usedHost = extractHost(base);
+                if (code == 304 && hfIndexCacheFile.isFile()) {
+                    jsonlText = new String(readFileBytes(hfIndexCacheFile), StandardCharsets.UTF_8);
+                    notModified = true;
+                    break;
+                }
+                if (code >= 200 && code < 300) {
+                    byte[] body = readStreamBytes(conn.getInputStream());
+                    jsonlText = new String(body, StandardCharsets.UTF_8);
+                    String newEtag = conn.getHeaderField("ETag");
+                    File tmp = new File(appCtx.getFilesDir(), "story_hf_index.jsonl.tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(body);
+                    }
+                    tmp.renameTo(hfIndexCacheFile);
+                    SharedPreferences.Editor ed = sp.edit().putString("hf_index_repo", repo);
+                    if (!TextUtils.isEmpty(newEtag)) ed.putString("hf_index_etag", newEtag);
+                    ed.apply();
+                    notModified = false;
+                    break;
+                }
+                lastErr = new IOException("HTTP " + code + " from " + usedHost);
+            } catch (Exception e) {
+                lastErr = e;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
+        if (jsonlText == null) {
+            throw lastErr != null ? lastErr : new IOException("HF catalog unavailable");
+        }
+
+        List<EpisodeData> hfCatalog = parseHfIndexJsonl(jsonlText);
+        double prevCursor = getHfCursorTs();
+        double maxTs = prevCursor;
+        int newCnt = 0;
+        for (EpisodeData ep : hfCatalog) {
+            if (ep.createdAt > maxTs) maxTs = ep.createdAt;
+            if (prevCursor > 0.0 && ep.createdAt > prevCursor && !isBundleCached(ep.id)) {
+                newCnt++;
+            }
+        }
+        List<EpisodeData> merged = buildOfflineUnion(hfCatalog);
+
+        synchronized (this) {
+            offlineMode = false;
+            activeSource = ACTIVE_SOURCE_HF;
+            activeHfHost = usedHost;
+            lastHfNotModified = notModified;
+            lastHfNewCount = newCnt;
+            lastSyncError = "";
+            applyStarMergeLocked(merged);
+            episodes.clear();
+            episodes.addAll(merged);
+        }
+        updateHfCursorTs(maxTs);
+        enqueueAutoDownloads();
+        notifyListeners();
+    }
+
+    static List<EpisodeData> parseHfIndexJsonl(String raw) {
+        List<EpisodeData> out = new ArrayList<>();
+        if (TextUtils.isEmpty(raw)) return out;
+        String[] lines = raw.split("\n");
+        for (String line : lines) {
+            String s = line.trim();
+            if (s.isEmpty() || !s.startsWith("{")) continue;
+            try {
+                JSONObject o = new JSONObject(s);
+                EpisodeData ep = new EpisodeData();
+                ep.id = o.optString("id", "");
+                if (TextUtils.isEmpty(ep.id)) continue;
+                ep.title = o.optString("title", "未命名剧场");
+                ep.preset = o.optString("preset", "lyra_philosophy");
+                ep.kind = o.optString("kind", "essay");
+                ep.author = o.optString("author", "Lyra 亲笔");
+                ep.theme = o.optString("theme", "");
+                ep.summary = o.optString("summary", "");
+                ep.takeaway = o.optString("takeaway", "");
+                ep.panelCount = Math.max(1, o.optInt("panel_count", 5));
+                ep.readyPanels = ep.panelCount;
+                ep.hasAudio = o.optBoolean("has_audio", true);
+                ep.audioPanels = ep.hasAudio ? ep.panelCount : 0;
+                ep.status = "ready";
+                ep.hfArchived = true;
+                ep.createdAt = o.optDouble("created_at", 0.0);
+                String hp = o.optString("hf_path", "").trim();
+                if (hp.isEmpty()) {
+                    hp = deriveHfTarPath(ep.id, ep.createdAt);
+                }
+                ep.hfPath = hp;
+                ep.bundleUrl = HF_SCHEME + hp;
+                out.add(ep);
+            } catch (Throwable ignored) {
+            }
+        }
+        sortEpisodesDesc(out);
+        return out;
+    }
+
+    private static String deriveHfTarPath(String epId, double createdAtSec) {
+        long ms = createdAtSec > 1000000000.0 ? (long) (createdAtSec * 1000.0) : System.currentTimeMillis();
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return "stories/" + sdf.format(new Date(ms)) + "/" + epId + ".tar";
+    }
+
+    private static String extractHost(String urlStr) {
+        try {
+            String h = new URL(urlStr).getHost();
+            return TextUtils.isEmpty(h) ? urlStr : h;
+        } catch (Throwable ignored) {
+            return urlStr;
+        }
     }
 
     void enqueueAutoDownloads() {
         List<EpisodeData> snap = getEpisodesSnapshot();
+        boolean hfMode = (activeSource == ACTIVE_SOURCE_HF);
+        int hfLimit = hfMode ? prefs.getHfAutoPullLimit() : -1;
+        int hfQueued = 0;
+
         for (EpisodeData ep : snap) {
             if (!ep.isReady() || TextUtils.isEmpty(ep.bundleUrl)) continue;
             if (isBundleCached(ep.id)) continue;
             boolean star = isStarred(ep.id);
             if (!star && clearedWatchedIds.contains(ep.id)) continue;
+
+            if (hfMode && !star) {
+                if (hfLimit == 0) continue; // Manual-only in HF mode
+                if (isWatched(ep.id)) continue; // Don't auto-re-download watched eps over HF
+                if (hfLimit > 0 && hfQueued >= hfLimit) continue;
+                hfQueued++;
+            }
             enqueueBundleDownload(ep.id, ep.bundleUrl, null);
         }
     }
@@ -608,10 +952,9 @@ final class StoryStore {
             return;
         }
         if (!activeDownloads.add(epId)) {
-            // Already downloading; if caller wants callback, poll completion lightly on ioPool
             if (cb != null) {
                 ioPool.execute(() -> {
-                    for (int i = 0; i < 60 && activeDownloads.contains(epId); i++) {
+                    for (int i = 0; i < 120 && activeDownloads.contains(epId); i++) {
                         try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
                     }
                     EpisodeData ep = readBundledEpisode(epId);
@@ -625,6 +968,20 @@ final class StoryStore {
             boolean ok = downloadAndUnpackBundleSync(epId, bundleUrl);
             activeDownloads.remove(epId);
             EpisodeData ep = ok ? readBundledEpisode(epId) : null;
+            if (ep != null) {
+                synchronized (StoryStore.this) {
+                    for (int i = 0; i < episodes.size(); i++) {
+                        EpisodeData cur = episodes.get(i);
+                        if (epId.equals(cur.id)) {
+                            ep.hfPath = !TextUtils.isEmpty(cur.hfPath) ? cur.hfPath : ep.hfPath;
+                            ep.bundleUrl = !TextUtils.isEmpty(cur.bundleUrl) ? cur.bundleUrl : ep.bundleUrl;
+                            ep.starred = isStarred(epId);
+                            episodes.set(i, ep);
+                            break;
+                        }
+                    }
+                }
+            }
             notifyListeners();
             if (cb != null) {
                 ui.post(() -> cb.onResult(ep, ok ? null : "bundle download failed"));
@@ -633,13 +990,23 @@ final class StoryStore {
     }
 
     void fetchEpisodeDetailAsync(String epId, EpisodeCallback cb) {
+        EpisodeData existing = findEpisode(epId);
+        if (existing != null && existing.isRemoteHfOnly()) {
+            forceDownloadBundle(epId, existing.bundleUrl, cb);
+            return;
+        }
         ioPool.execute(() -> {
             try {
-                String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories/" + epId, null, 8000);
+                String json = httpRequest("GET", prefs.getServerUrl() + "/api/stories/" + epId, null, 5000, 8000);
                 EpisodeData ep = parseEpisode(new JSONObject(json));
                 ep.starred = isStarred(ep.id) || ep.starred;
                 ui.post(() -> { if (cb != null) cb.onResult(ep, null); });
             } catch (Exception e) {
+                EpisodeData fallback = findEpisode(epId);
+                if (fallback != null && !TextUtils.isEmpty(fallback.hfPath)) {
+                    forceDownloadBundle(epId, HF_SCHEME + fallback.hfPath, cb);
+                    return;
+                }
                 ui.post(() -> { if (cb != null) cb.onResult(null, e.getMessage()); });
             }
         });
@@ -652,7 +1019,7 @@ final class StoryStore {
                 req.put("preset", preset);
                 req.put("panels", panels);
                 if (!TextUtils.isEmpty(theme)) req.put("theme", theme);
-                String resp = httpRequest("POST", prefs.getServerUrl() + "/api/stories/create", req.toString(), 12000);
+                String resp = httpRequest("POST", prefs.getServerUrl() + "/api/stories/create", req.toString(), 6000, 12000);
                 EpisodeData created = parseEpisode(new JSONObject(resp));
                 synchronized (this) {
                     episodes.add(0, created);
@@ -689,20 +1056,22 @@ final class StoryStore {
         if (starred) enqueueAutoDownloads();
         notifyListeners();
 
-        ioPool.execute(() -> {
-            try {
-                JSONObject req = new JSONObject();
-                req.put("starred", starred);
-                httpRequest("POST", prefs.getServerUrl() + "/api/stories/" + epId + "/star", req.toString(), 6000);
-            } catch (Exception ignored) {
-            }
-        });
+        if (activeSource == ACTIVE_SOURCE_LAN) {
+            ioPool.execute(() -> {
+                try {
+                    JSONObject req = new JSONObject();
+                    req.put("starred", starred);
+                    httpRequest("POST", prefs.getServerUrl() + "/api/stories/" + epId + "/star", req.toString(), 4000, 6000);
+                } catch (Exception ignored) {
+                }
+            });
+        }
     }
 
     void deleteEpisodeAsync(String epId, Runnable onOk, EpisodeCallback onErr) {
         ioPool.execute(() -> {
             try {
-                httpRequest("DELETE", prefs.getServerUrl() + "/api/stories/" + epId, null, 6000);
+                httpRequest("DELETE", prefs.getServerUrl() + "/api/stories/" + epId, null, 4000, 6000);
                 deleteRecursive(bundleDirFor(epId));
                 synchronized (this) {
                     starredIds.remove(epId);
@@ -831,7 +1200,11 @@ final class StoryStore {
         return new File(mediaCacheDir, safe);
     }
 
+    // --------------------------------------------------------- Bundle & Streaming HF Tar Unpacke
     private boolean downloadAndUnpackBundleSync(String epId, String bundleUrl) {
+        if (bundleUrl.startsWith(HF_SCHEME)) {
+            return downloadAndUnpackHfTarSync(epId, bundleUrl.substring(HF_SCHEME.length()));
+        }
         File tmpDir = new File(bundlesDir, epId + ".tmp");
         File dstDir = bundleDirFor(epId);
         try {
@@ -877,6 +1250,258 @@ final class StoryStore {
             deleteRecursive(tmpDir);
             return false;
         }
+    }
+
+    /**
+     * Streams a HuggingFace episode tarball (stories/YYYY-MM/ep_xxx.tar) and aborts the TCP
+     * stream immediately upon reaching trailing `raw/` PNG entries, downloading only ~2-5 MB
+     * (episode.json + WebP panels + Lyra MP3s) instead of 25-40 MB.
+     */
+    private boolean downloadAndUnpackHfTarSync(String epId, String repoPath) {
+        String repo = prefs.getHfRepoId();
+        File tmpDir = new File(bundlesDir, epId + ".tmp");
+        File dstDir = bundleDirFor(epId);
+
+        for (String base : hfCandidateEndpoints()) {
+            String fullUrl = base + "/datasets/" + repo + "/resolve/main/" + repoPath;
+            HttpURLConnection conn = null;
+            try {
+                deleteRecursive(tmpDir);
+                tmpDir.mkdirs();
+                conn = openHttpFollowRedirects(fullUrl, null, 12000, 45000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    conn.disconnect();
+                    continue;
+                }
+                int extractedFiles = extractTarUntilRaw(new BufferedInputStream(conn.getInputStream(), 32768), tmpDir);
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+
+                File metaFile = new File(tmpDir, "episode.json");
+                if (extractedFiles <= 0 || !metaFile.isFile()) {
+                    deleteRecursive(tmpDir);
+                    continue;
+                }
+                normalizeRestoredEpisodeJson(metaFile, tmpDir, epId, repoPath);
+                new File(tmpDir, ".ready").createNewFile();
+                deleteRecursive(dstDir);
+                if (!tmpDir.renameTo(dstDir)) {
+                    deleteRecursive(tmpDir);
+                    continue;
+                }
+                return true;
+            } catch (Throwable ignored) {
+                deleteRecursive(tmpDir);
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored2) {}
+                }
+            }
+        }
+        return false;
+    }
+
+    static int extractTarUntilRaw(InputStream in, File dstDir) throws IOException {
+        byte[] hdr = new byte[512];
+        byte[] buf = new byte[16384];
+        int extracted = 0;
+        String pendingLongName = null;
+
+        while (true) {
+            int got = readFullyOrEof(in, hdr, 0, 512);
+            if (got < 512 || isAllZero(hdr)) break;
+
+            String name = parseTarString(hdr, 0, 100);
+            String prefix = parseTarString(hdr, 345, 155);
+            if (!prefix.isEmpty()) name = prefix + "/" + name;
+            if (pendingLongName != null) {
+                name = pendingLongName;
+                pendingLongName = null;
+            }
+
+            long size = parseTarSize(hdr, 124, 12);
+            byte typeFlag = hdr[156];
+            long pad = (512L - (size % 512L)) % 512L;
+
+            // GNU long filename ('L') or PAX extended header ('x'/'g')
+            if (typeFlag == 'L') {
+                byte[] nb = new byte[(int) Math.min(size, 4096)];
+                readFullyExact(in, nb, 0, nb.length);
+                if (size > nb.length) skipFullyExact(in, size - nb.length);
+                skipFullyExact(in, pad);
+                pendingLongName = parseTarString(nb, 0, nb.length);
+                continue;
+            }
+            if (typeFlag == 'x' || typeFlag == 'g') {
+                skipFullyExact(in, size + pad);
+                continue;
+            }
+
+            String clean = name;
+            while (clean.startsWith("./")) clean = clean.substring(2);
+            while (clean.startsWith("/")) clean = clean.substring(1);
+
+            // Stop streaming immediately as soon as we reach the trailing lossless raw/ directory!
+            if (clean.startsWith("raw/") || "raw".equals(clean)) {
+                break;
+            }
+
+            boolean isRegular = (typeFlag == 0 || typeFlag == '0');
+            if (isRegular && !clean.isEmpty() && !clean.contains("/") && !clean.startsWith(".")) {
+                File out = new File(dstDir, clean);
+                long rem = size;
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    while (rem > 0) {
+                        int want = (int) Math.min(buf.length, rem);
+                        int r = in.read(buf, 0, want);
+                        if (r < 0) throw new EOFException("Truncated tar entry: " + clean);
+                        fos.write(buf, 0, r);
+                        rem -= r;
+                    }
+                }
+                skipFullyExact(in, pad);
+                extracted++;
+            } else {
+                skipFullyExact(in, size + pad);
+            }
+        }
+        return extracted;
+    }
+
+    private void normalizeRestoredEpisodeJson(File metaFile, File dir, String epId, String repoPath) throws Exception {
+        JSONObject root = new JSONObject(new String(readFileBytes(metaFile), StandardCharsets.UTF_8));
+        JSONArray panels = root.optJSONArray("panels");
+        int readyImg = 0;
+        int readyAud = 0;
+        if (panels != null) {
+            for (int i = 0; i < panels.length(); i++) {
+                JSONObject po = panels.optJSONObject(i);
+                if (po == null) continue;
+                int idx = po.optInt("idx", i + 1);
+                String wfn = String.format(Locale.US, "panel_%02d.webp", idx);
+                if (new File(dir, wfn).isFile()) {
+                    po.put("image_file", wfn);
+                    po.put("status", "ready");
+                    readyImg++;
+                }
+                String afn = String.format(Locale.US, "panel_%02d.mp3", idx);
+                if (new File(dir, afn).isFile()) {
+                    po.put("audio_file", afn);
+                    po.put("audio_status", "ready");
+                    readyAud++;
+                }
+            }
+            root.put("panel_count", panels.length());
+        }
+        root.put("status", "ready");
+        root.put("error", "");
+        root.put("ready_panels", readyImg);
+        root.put("audio_panels", readyAud);
+        root.put("has_audio", readyAud > 0);
+        root.put("hf_archived", true);
+        root.put("hf_path", repoPath);
+        root.put("bundle_url", HF_SCHEME + repoPath);
+        root.put("bundle_bytes", bundleDirBytes(dir));
+        try (FileOutputStream fos = new FileOutputStream(metaFile)) {
+            fos.write(root.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static int readFullyOrEof(InputStream in, byte[] b, int off, int len) throws IOException {
+        int total = 0;
+        while (total < len) {
+            int r = in.read(b, off + total, len - total);
+            if (r < 0) break;
+            total += r;
+        }
+        return total;
+    }
+
+    private static void readFullyExact(InputStream in, byte[] b, int off, int len) throws IOException {
+        int got = readFullyOrEof(in, b, off, len);
+        if (got < len) throw new EOFException("Unexpected EOF reading tar stream");
+    }
+
+    private static void skipFullyExact(InputStream in, long n) throws IOException {
+        byte[] junk = null;
+        long rem = n;
+        while (rem > 0) {
+            long s = in.skip(rem);
+            if (s > 0) {
+                rem -= s;
+            } else {
+                if (junk == null) junk = new byte[4096];
+                int r = in.read(junk, 0, (int) Math.min(junk.length, rem));
+                if (r < 0) throw new EOFException("Unexpected EOF skipping tar padding");
+                rem -= r;
+            }
+        }
+    }
+
+    private static boolean isAllZero(byte[] buf) {
+        for (byte b : buf) {
+            if (b != 0) return false;
+        }
+        return true;
+    }
+
+    private static String parseTarString(byte[] buf, int off, int len) {
+        int end = off;
+        int lim = Math.min(buf.length, off + len);
+        while (end < lim && buf[end] != 0) end++;
+        return new String(buf, off, end - off, StandardCharsets.UTF_8).trim();
+    }
+
+    private static long parseTarSize(byte[] buf, int off, int len) {
+        if ((buf[off] & 0x80) != 0) {
+            long v = 0;
+            for (int i = 1; i < len; i++) {
+                v = (v << 8) | (buf[off + i] & 0xFFL);
+            }
+            return v;
+        }
+        String s = parseTarString(buf, off, len);
+        if (s.isEmpty()) return 0L;
+        return Long.parseLong(s, 8);
+    }
+
+    static HttpURLConnection openHttpFollowRedirects(
+            String urlStr, Map<String, String> headers, int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        String cur = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("User-Agent", "AnimitRemote/2.14");
+            if (headers != null && hop == 0) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    conn.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (TextUtils.isEmpty(loc)) {
+                    throw new IOException("Redirect without Location from " + cur);
+                }
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects for " + urlStr);
+    }
+
+    private static byte[] readStreamBytes(InputStream is) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (InputStream in = is) {
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = in.read(buf)) != -1) bos.write(buf, 0, r);
+        }
+        return bos.toByteArray();
     }
 
     private static void deleteRecursive(File f) {
@@ -956,6 +1581,7 @@ final class StoryStore {
         ep.bundleUrl = o.optString("bundle_url", "");
         ep.bundleBytes = o.optLong("bundle_bytes", 0);
         ep.hfArchived = o.optBoolean("hf_archived", false);
+        ep.hfPath = o.optString("hf_path", "");
         ep.episodeNum = o.optInt("episode_num", 1);
         ep.starred = o.optBoolean("starred", false);
         ep.backend = o.optString("backend", "");
@@ -990,11 +1616,12 @@ final class StoryStore {
         return ep;
     }
 
-    private static String httpRequest(String method, String urlStr, String jsonBody, int timeoutMs) throws Exception {
+    private static String httpRequest(String method, String urlStr, String jsonBody,
+            int connectTimeoutMs, int readTimeoutMs) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
-        conn.setConnectTimeout(timeoutMs);
-        conn.setReadTimeout(timeoutMs);
+        conn.setConnectTimeout(connectTimeoutMs);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setRequestProperty("Accept", "application/json");
         if (jsonBody != null) {
             conn.setDoOutput(true);
