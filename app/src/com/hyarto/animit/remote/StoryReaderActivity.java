@@ -405,34 +405,54 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         tkLp.topMargin = uiKit.dp(11);
         subCard.addView(takeawayBox, tkLp);
 
-        // Clean 2-Button Finale Bar (ONLY Favorite | Exit — no sequel choices!)
+        // Clean 3-Button Finale Bar (Favorite | Wish | Exit — zero sequel choices)
         finaleBar = new LinearLayout(this);
         finaleBar.setOrientation(LinearLayout.HORIZONTAL);
         finaleBar.setGravity(Gravity.CENTER_VERTICAL);
         finaleBar.setVisibility(View.GONE);
 
-        finaleStarBtn = uiKit.tv("收藏珍藏", 13.5f, UiKit.ON_ACCENT);
+        finaleStarBtn = uiKit.tv("收藏珍藏", 13f, UiKit.ON_ACCENT);
         finaleStarBtn.setTypeface(Typeface.DEFAULT_BOLD);
         finaleStarBtn.setGravity(Gravity.CENTER);
-        finaleStarBtn.setPadding(uiKit.dp(12), uiKit.dp(11), uiKit.dp(12), uiKit.dp(11));
+        finaleStarBtn.setSingleLine(true);
+        finaleStarBtn.setPadding(uiKit.dp(10), uiKit.dp(11), uiKit.dp(10), uiKit.dp(11));
         finaleStarBtn.setOnClickListener(v -> onToggleStarClicked());
         uiKit.pressable(finaleStarBtn);
 
-        TextView finaleExitBtn = uiKit.tv("退出剧场", 13.5f, Color.WHITE);
+        TextView finaleWishBtn = uiKit.tv("许个愿", 13f, Color.WHITE);
+        finaleWishBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        finaleWishBtn.setGravity(Gravity.CENTER);
+        finaleWishBtn.setSingleLine(true);
+        finaleWishBtn.setPadding(uiKit.dp(10), uiKit.dp(11), uiKit.dp(10), uiKit.dp(11));
+        finaleWishBtn.setBackground(uiKit.ripple(glassBox(UiKit.SURFACE2, UiKit.HAIRLINE, 20), 20));
+        uiKit.icon(finaleWishBtn, Icons.SPARK, UiKit.ACCENT);
+        finaleWishBtn.setContentDescription("许个愿");
+        finaleWishBtn.setOnClickListener(v -> {
+            haptics.tick(v);
+            WishlistActivity.openFromEpisode(StoryReaderActivity.this, currentEp != null ? currentEp.title : null);
+        });
+        uiKit.pressable(finaleWishBtn);
+
+        TextView finaleExitBtn = uiKit.tv("退出", 13f, Color.WHITE);
         finaleExitBtn.setTypeface(Typeface.DEFAULT_BOLD);
         finaleExitBtn.setGravity(Gravity.CENTER);
-        finaleExitBtn.setPadding(uiKit.dp(12), uiKit.dp(11), uiKit.dp(12), uiKit.dp(11));
+        finaleExitBtn.setSingleLine(true);
+        finaleExitBtn.setPadding(uiKit.dp(10), uiKit.dp(11), uiKit.dp(10), uiKit.dp(11));
         finaleExitBtn.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE2, 20), 20));
+        finaleExitBtn.setContentDescription("退出剧场");
         finaleExitBtn.setOnClickListener(v -> {
             haptics.tick(v);
             finish();
         });
         uiKit.pressable(finaleExitBtn);
 
-        LinearLayout.LayoutParams fsBtnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
-        fsBtnLp.rightMargin = uiKit.dp(9);
+        LinearLayout.LayoutParams fsBtnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f);
+        fsBtnLp.rightMargin = uiKit.dp(7);
+        LinearLayout.LayoutParams fwBtnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
+        fwBtnLp.rightMargin = uiKit.dp(7);
         finaleBar.addView(finaleStarBtn, fsBtnLp);
-        finaleBar.addView(finaleExitBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        finaleBar.addView(finaleWishBtn, fwBtnLp);
+        finaleBar.addView(finaleExitBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f));
 
         LinearLayout.LayoutParams finLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -478,7 +498,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
 
     private void renderStarUi(boolean starred) {
         ((Icons) readerStarBtn.getDrawable()).set(starred ? UiKit.ACCENT : UiKit.TEXT, starred);
-        finaleStarBtn.setText(starred ? "已珍藏 · 永久保留" : "收藏珍藏");
+        finaleStarBtn.setText(starred ? "已珍藏" : "收藏珍藏");
         if (starred) {
             uiKit.chipState(finaleStarBtn, true);
         } else {

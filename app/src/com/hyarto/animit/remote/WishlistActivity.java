@@ -37,8 +37,16 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
     private static final String STATUS_DONE = "done";
     private static final String STATUS_ALL = "all";
 
+    static final String EXTRA_FROM_EPISODE = "from_episode_title";
+
     static void open(Context ctx) {
         ctx.startActivity(new Intent(ctx, WishlistActivity.class));
+    }
+
+    static void openFromEpisode(Context ctx, String episodeTitle) {
+        Intent it = new Intent(ctx, WishlistActivity.class);
+        if (!TextUtils.isEmpty(episodeTitle)) it.putExtra(EXTRA_FROM_EPISODE, episodeTitle);
+        ctx.startActivity(it);
     }
 
     private AnimitApp app;
@@ -76,8 +84,29 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         getWindow().setNavigationBarColor(UiKit.BG);
 
         setContentView(buildUi());
+        applyEpisodeContext(getIntent());
         snap = wishlistStore.getSnapshot();
         renderAll();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyEpisodeContext(intent);
+        renderAll();
+    }
+
+    private void applyEpisodeContext(Intent intent) {
+        if (intent == null) return;
+        String fromTitle = intent.getStringExtra(EXTRA_FROM_EPISODE);
+        if (TextUtils.isEmpty(fromTitle)) return;
+        targetSeriesId = "salon_inbox";
+        if (angleInput != null && TextUtils.isEmpty(angleInput.getText())) {
+            angleInput.setText("灵感来自《" + fromTitle + "》：");
+        }
+        if (titleInput != null) {
+            titleInput.requestFocus();
+        }
     }
 
     @Override protected void onStart() {
