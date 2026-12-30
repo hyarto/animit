@@ -25,6 +25,7 @@ import static org.robolectric.Shadows.shadowOf;
 @Config(sdk = 34, application = AnimitApp.class, qualifiers = "w411dp-h891dp-xhdpi")
 public class SnapTest {
     static final String OUT = System.getenv("SNAP_OUT");
+    static final java.util.concurrent.atomic.AtomicInteger PINGS = new java.util.concurrent.atomic.AtomicInteger();
 
     static Bitmap art(int w, int h, int seed) {
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -91,6 +92,7 @@ public class SnapTest {
                 .put("series", new JSONArray().put(new JSONObject().put("id", "salon_inbox").put("title", "沙龙信箱").put("total", 6)))
                 .toString().getBytes(StandardCharsets.UTF_8);
         srv.createContext("/", x -> {
+            if (x.getRequestURI().getPath().endsWith("/api/ping")) PINGS.incrementAndGet();
             boolean ok = x.getRequestURI().getPath().contains("wish");
             x.sendResponseHeaders(ok ? 200 : 404, ok ? wl.length : -1);
             if (ok) x.getResponseBody().write(wl);
@@ -153,6 +155,25 @@ public class SnapTest {
         settle(700);
     }
 
+    static void tab(Activity a, String label) throws Exception {
+        View v = find(findNav(a.getWindow().getDecorView()), label);
+        check(v != null, "tab exists");
+        ((View) v.getParent()).performClick();
+        settle(700);
+    }
+
+    static View findNav(View v) {
+        if (v instanceof BottomNav) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findNav(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
     static <T extends Activity> T launch(Class<T> c, android.content.Intent in) throws Exception {
         T a = (in == null ? Robolectric.buildActivity(c) : Robolectric.buildActivity(c, in)).setup().visible().get();
         settle(1200);
@@ -192,6 +213,44 @@ public class SnapTest {
         shot(launch(WishlistActivity.class, null), "09_wishlist");
     }
 
+    static int pingsAfter(int seconds) throws Exception {
+        settle(300);
+        int before = PINGS.get();
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds));
+        for (int i = 0; i < 100 && PINGS.get() == before; i++) Thread.sleep(10);
+        return PINGS.get() - before;
+    }
+
+    /** New content keeps arriving while only a non-Main screen is visible, and stops in background. */
+    @Test public void foregroundPull() throws Exception {
+        seed();
+        org.robolectric.android.controller.ActivityController<WishlistActivity> other =
+                Robolectric.buildActivity(WishlistActivity.class).setup();
+        check(pingsAfter(31) > 0, "pulls while a non-Main screen is visible");
+        other.pause().stop();
+        check(pingsAfter(95) == 0, "no polling once every screen is stopped");
+        int before = PINGS.get();
+        other.restart().start().resume();
+        settle(600); // far less than the 30 s interval
+        check(PINGS.get() > before, "pulls immediately on return");
+    }
+
+    @Test public void tabSurvivesRecreate() throws Exception {
+        seed();
+        org.robolectric.android.controller.ActivityController<MainActivity> c =
+                Robolectric.buildActivity(MainActivity.class).setup().visible();
+        settle(800);
+        for (String label : new String[]{"沙龙", "设置", "收藏"}) {
+            tab(c.get(), label);
+            c.recreate().visible();
+            settle(800);
+            String marker = label.equals("沙龙") ? "Lyra 思维沙龙" : label.equals("设置") ? "同步与服务器" : "收藏 · ";
+            check(find(c.get().getWindow().getDecorView(), marker) != null, "recreate keeps tab #" + java.util.Arrays.asList("沙龙", "设置", "收藏").indexOf(label));
+        }
+        tab(c.get(), "图流");
+        check(findAny(c.get().getWindow().getDecorView(), "Animit Remote"), "feed after recreate");
+    }
+
     /** Bottom navigation: every destination renders, and the feed keeps its content and position. */
     static void tabs(MainActivity m) throws Exception {
         View root = m.getWindow().getDecorView();
@@ -199,15 +258,15 @@ public class SnapTest {
         settle(600);
         ViewGroup list = findList(root);
         int rows = ((android.widget.ListView) list).getAdapter().getCount();
-        click(m, "收藏");
+        tab(m, "收藏");
         shot(m, "11_marked");
         check(findAny(root, "收藏 · "), "marked tab shows favourites");
-        click(m, "图流");
+        tab(m, "图流");
         check(((android.widget.ListView) list).getAdapter().getCount() == rows, "feed survives a visit to marked");
-        click(m, "沙龙"); shot(m, "05_theater");
+        tab(m, "沙龙"); shot(m, "05_theater");
         click(m, "＋"); shot(m, "06_composer");
-        click(m, "实验室"); shot(m, "10_srlab");
-        click(m, "设置"); shot(m, "02_settings");
+        tab(m, "实验室"); shot(m, "10_srlab");
+        tab(m, "设置"); shot(m, "02_settings");
         settingsScroll(m);
         m.onBackPressed(); settle(600);
         check(findAny(root, "Animit Remote"), "back returns to the feed tab");
