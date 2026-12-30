@@ -90,6 +90,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private final Runnable autoSyncTick = new Runnable() {
         @Override public void run() {
             sync.syncNow(false);
+            if (storyTab != null) storyTab.refreshEpisodes(true);
             ui.postDelayed(this, 30000);
         }
     };
@@ -211,7 +212,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         updateChipLabels();
         updateStatusLine();
         if (srTab != null && srTabMode) srTab.refresh();
-        if (storyTab != null && storyTabMode) storyTab.refreshEpisodes(true);
+        if (storyTab != null) storyTab.refreshEpisodes(true);
     }
 
     @Override protected void onPause() {
@@ -669,8 +670,14 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             lastStoryTabOn = storyTabMode;
         }
         if (storyTabChip != null && storyTab != null) {
+            int dl = storyTab.getDownloadingCount();
+            int unw = storyTab.getUnwatchedReadyCount();
             if (storyTab.hasActiveEpisode()) {
-                storyTabChip.setText("🎬 小剧场 · 拍摄中");
+                storyTabChip.setText("🎬 小剧场 · 拍片中");
+            } else if (dl > 0) {
+                storyTabChip.setText("🎬 小剧场 · ⬇ " + dl);
+            } else if (unw > 0) {
+                storyTabChip.setText("🎬 小剧场 · " + unw + " 未看");
             } else if (storyTab.getEpisodeCount() > 0) {
                 storyTabChip.setText("🎬 小剧场 (" + storyTab.getEpisodeCount() + ")");
             } else {
