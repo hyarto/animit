@@ -163,9 +163,9 @@ public class SnapTest {
         seed();
         MainActivity m = launch(MainActivity.class, null);
         shot(m, "01_feed");
-        click(m, "⚙"); shot(m, "02_settings");
-        sheetGestures(m);
         click(m, "筛选"); shot(m, "03_filter");
+        sheetGestures(m);
+        click(m, "筛选");
         m.onBackPressed(); settle(600);
         ViewGroup list = findList(m.getWindow().getDecorView());
         if (list != null && list.getChildCount() > 0) {
@@ -207,8 +207,33 @@ public class SnapTest {
         click(m, "沙龙"); shot(m, "05_theater");
         click(m, "＋"); shot(m, "06_composer");
         click(m, "实验室"); shot(m, "10_srlab");
+        click(m, "设置"); shot(m, "02_settings");
+        settingsScroll(m);
         m.onBackPressed(); settle(600);
         check(findAny(root, "Animit Remote"), "back returns to the feed tab");
+    }
+
+    /** Scrolls the settings page in steps and exercises a toggle and the segmented control. */
+    static void settingsScroll(MainActivity m) throws Exception {
+        View root = m.getWindow().getDecorView();
+        AnimitApp app = (AnimitApp) m.getApplication();
+        boolean before = app.prefs.isAutoSaveOnMark();
+        click(m, "收藏时自动存原图");
+        check(app.prefs.isAutoSaveOnMark() != before, "settings toggle persists");
+        click(m, "收藏时自动存原图");
+        click(m, "强");
+        check(app.prefs.getHapticLevel() == 2, "segmented control persists");
+        android.widget.ScrollView sv = (android.widget.ScrollView) scrollerOf(find(root, "同步与服务器"));
+        for (int i = 1; i <= 2; i++) {
+            sv.scrollTo(0, i * (sv.getHeight() - 80));
+            settle(200);
+            shot(m, "02_settings_" + i);
+        }
+    }
+
+    static View scrollerOf(View v) {
+        while (!(v instanceof android.widget.ScrollView)) v = (View) v.getParent();
+        return v;
     }
 
     /** Drives real touch events through the Activity: swipe, interrupted swipe, drag-dismiss. */
@@ -245,7 +270,7 @@ public class SnapTest {
 
     static void sheetGestures(MainActivity m) throws Exception {
         View root = m.getWindow().getDecorView();
-        TextView title = (TextView) find(root, "Settings & Sync");
+        TextView title = (TextView) find(root, "筛选与关键词搜索");
         int[] loc = new int[2];
         title.getLocationOnScreen(loc);
         float x = loc[0] + 40, y = loc[1] + 20;

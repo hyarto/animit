@@ -46,7 +46,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private static final int REQ_PICK_SR_IMAGES = 202;
     private static final int REQ_IMPORT_SR_MODELS = 203;
 
-    static final int TAB_FEED = 0, TAB_MARKED = 1, TAB_THEATER = 2, TAB_LAB = 3;
+    static final int TAB_FEED = 0, TAB_MARKED = 1, TAB_THEATER = 2, TAB_LAB = 3, TAB_SETTINGS = 4;
     private static final String STATE_TAB = "tab";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -61,7 +61,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private Haptics haptics;
     private UiKit uiKit;
     private ViewerController viewer;
-    private SettingsDrawerController settings;
+    private SettingsPage settingsPage;
     private FilterSheetController filterSheet;
     private FeedAdapter adapter;
 
@@ -181,7 +181,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             Toast.makeText(this, "正在后台导入本地 SR 模型…", Toast.LENGTH_SHORT).show();
             app.localSr.importFromUrisAsync(picked, (ok, msg) -> {
                 Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                if (settings != null) settings.refreshUi();
+                if (settingsPage != null) settingsPage.refresh();
                 if (labPage != null) labPage.refresh();
                 updateStatusLine();
             });
@@ -228,6 +228,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         if (viewer != null) viewer.shutdown();
         if (theaterPage != null) theaterPage.destroy();
         if (labPage != null) labPage.destroy();
+        if (settingsPage != null) settingsPage.destroy();
         decodePool.shutdownNow();
     }
 
@@ -246,10 +247,6 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             filterSheet.close();
             return;
         }
-        if (settings != null && settings.isVisible()) {
-            settings.close();
-            return;
-        }
         if (tab != TAB_FEED) {
             selectTab(TAB_FEED);
             return;
@@ -260,8 +257,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewer != null && viewer.isVisible()) {
             if (viewer.handleDispatchTouch(ev)) return true;
-        } else if (tab <= TAB_MARKED && (settings == null || !settings.isVisible())
-                && (filterSheet == null || !filterSheet.isVisible())) {
+        } else if (tab <= TAB_MARKED && (filterSheet == null || !filterSheet.isVisible())) {
             pinch.onTouchEvent(ev);
         }
         return super.dispatchTouchEvent(ev);
@@ -359,6 +355,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         nav.add(Icons.HEART, "收藏");
         nav.add(Icons.THEATER, "沙龙");
         nav.add(Icons.SPARK, "实验室");
+        nav.add(Icons.SLIDERS, "设置");
         nav.select(TAB_FEED);
         main.addView(nav);
         // Keep the keyboard from pushing the navigation bar up over form fields.
@@ -394,24 +391,6 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         rootFrame.addView(viewer.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-
-        settings = new SettingsDrawerController(this, app, uiKit, prefs, store, sync, autoSave, haptics, decodePool, ui,
-                new SettingsDrawerController.Host() {
-                    @Override public void onDataChanged() {
-                        stashedFeed = null;
-                        rebuildDisplay();
-                        updateStatusLine();
-                    }
-                    @Override public void onStatusRefreshNeeded() {
-                        updateChipLabels();
-                        updateStatusLine();
-                    }
-                    @Override public void onRetryFailedAutoSaves() { retryFailedAutoSaves(); }
-                    @Override public void onImportModelsRequested() { launchModelImporter(); }
-                    @Override public boolean isRemoteWorkerRunning() { return app.remoteWorkerRunning; }
-                });
-        rootFrame.addView(settings.buildView(), new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         filterSheet = new FilterSheetController(this, uiKit, new FilterSheetController.Host() {
             @Override public FeedFilter getCurrentFilter() { return activeFilter; }
@@ -455,11 +434,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             sync.syncNow(true);
             if (app.storyStore != null) app.storyStore.refreshEpisodes();
         });
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sp.rightMargin = uiKit.dp(6);
-        topRow.addView(syncBtn, sp);
-        topRow.addView(uiKit.pill("⚙", UiKit.SURFACE2, UiKit.TEXT, () -> settings.open()));
+        topRow.addView(syncBtn);
         header.addView(topRow);
 
         LinearLayout stRow = new LinearLayout(this);
@@ -532,7 +507,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
 
     // --------------------------------------------------------- Tabs
     private Page currentPage() {
-        return tab == TAB_THEATER ? theaterPage : tab == TAB_LAB ? labPage : null;
+        if (tab == TAB_THEATER) return theaterPage;
+        if (tab == TAB_LAB) return labPage;
+        return tab == TAB_SETTINGS ? settingsPage : null;
     }
 
     private Page pageFor(int t) {
@@ -546,6 +523,23 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
                 @Override public void onImportModelsRequested() { launchModelImporter(); }
             });
             return labPage;
+        }
+        if (t == TAB_SETTINGS) {
+            if (settingsPage == null) settingsPage = new SettingsPage(this, uiKit, haptics, decodePool,
+                    new SettingsPage.Host() {
+                        @Override public void onDataChanged() {
+                            stashedFeed = null;
+                            rebuildDisplay();
+                            updateStatusLine();
+                        }
+                        @Override public void onStatusRefreshNeeded() {
+                            updateChipLabels();
+                            updateStatusLine();
+                        }
+                        @Override public void onRetryFailedAutoSaves() { retryFailedAutoSaves(); }
+                        @Override public void onImportModelsRequested() { launchModelImporter(); }
+                    });
+            return settingsPage;
         }
         return null;
     }
@@ -648,7 +642,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private void retryFailedAutoSaves() {
         int n = store.retryAllAutoSaveFailed();
         updateChipLabels();
-        if (settings != null) settings.refreshUi();
+        if (settingsPage != null) settingsPage.refresh();
         if (n > 0) autoSave.triggerQueue(true);
     }
 
@@ -698,7 +692,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             } else if (onlyKeepers) {
                 emptyHint.setText("暂无未看精选图（★ 精选已开启）\n可关闭 ★ 精选查看全部，或等待新图打分。");
             } else if (store.seenCount() > 0) {
-                emptyHint.setText("All synced images viewed!\nWaiting for new images from Box .16… (or Reset Seen in ⚙)");
+                emptyHint.setText("All synced images viewed!\nWaiting for new images from Box .16… (or Reset Seen in 设置)");
             } else {
                 emptyHint.setText("No synced WebP images yet.\nConnect to LAN Wi-Fi (" + sync.getServerUrl() + ") or tap ↻.");
             }
@@ -757,7 +751,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         else if (localProg != null) msg = localProg;
         else if (app.autoSaveDoneMsg != null) msg = app.autoSaveDoneMsg;
         else if (app.remoteOnline) {
-            msg = "LAN OK · " + n + " imgs · " + mb + " MB / 8 GB"
+            msg = "LAN OK · " + n + " imgs · " + mb + " MB / " + (FeedStore.MAX_CACHE_BYTES >> 30) + " GB"
                     + (failCnt > 0 ? (" · 存图待重试 " + failCnt)
                     : (app.bgKeepAlive ? " · 后台保活" : (app.remoteTaskName.isEmpty() ? "" : " · " + app.remoteTaskName)));
         } else {
@@ -773,7 +767,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         } else {
             statusDot.set(UiKit.ERR_RED, false, 1600);
         }
-        if (settings != null) settings.refreshUi();
+        if (settingsPage != null) settingsPage.refresh();
     }
 
     // --------------------------------------------------------- AnimitApp.UiListener
