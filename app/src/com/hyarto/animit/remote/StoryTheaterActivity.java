@@ -154,56 +154,70 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(uiKit.dp(14), uiKit.dp(14), uiKit.dp(14), uiKit.dp(36));
 
-        // Editorial top navigation bar
+        // Editorial top navigation bar (Row 1: Back + Single-line Title + Compact Actions)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(0, 0, 0, uiKit.dp(12));
+        topBar.setPadding(0, 0, 0, uiKit.dp(6));
 
         TextView backBtn = glassIconBtn("‹", CARD_GLASS2, Color.WHITE, this::finish);
         backBtn.setTextSize(17f);
-        backBtn.setPadding(uiKit.dp(13), uiKit.dp(4), uiKit.dp(13), uiKit.dp(5));
+        backBtn.setPadding(uiKit.dp(12), uiKit.dp(4), uiKit.dp(12), uiKit.dp(5));
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.rightMargin = uiKit.dp(10);
+        bLp.rightMargin = uiKit.dp(9);
         topBar.addView(backBtn, bLp);
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView hdr = uiKit.tv("Lyra 思维沙龙", 19.5f, Color.WHITE);
+        TextView hdr = uiKit.tv("Lyra 思维沙龙", 18.5f, Color.WHITE);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.setLetterSpacing(0.02f);
-        titleCol.addView(hdr);
-
-        shelfSubTv = uiKit.tv("新剧自动离线缓存 · 🎙 Lyra 伴读", 11.5f, UiKit.MUTED);
-        shelfSubTv.setPadding(0, uiKit.dp(2), 0, 0);
-        titleCol.addView(shelfSubTv);
-        topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        hdr.setSingleLine(true);
+        hdr.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        hdrLp.rightMargin = uiKit.dp(6);
+        topBar.addView(hdr, hdrLp);
 
         TextView wishBtn = glassIconBtn("✨ 许愿", 0xFF2c2112, GOLD, () -> WishlistActivity.open(this));
+        wishBtn.setTextSize(11.5f);
+        wishBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
         LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         wLp.rightMargin = uiKit.dp(6);
         topBar.addView(wishBtn, wLp);
-
-        clearCacheBtn = glassIconBtn("🧹 清已看", 0xFF3a1a12, 0xFFfde68a, this::onClearCacheClicked);
-        clearCacheBtn.setVisibility(View.GONE);
-        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ccLp.rightMargin = uiKit.dp(6);
-        topBar.addView(clearCacheBtn, ccLp);
 
         composeToggleBtn = glassIconBtn("＋", CARD_GLASS2, UiKit.TEXT, () -> {
             composerExpanded = !composerExpanded;
             composerCard.setVisibility(composerExpanded ? View.VISIBLE : View.GONE);
             composeToggleBtn.setText(composerExpanded ? "✕" : "＋");
         });
+        composeToggleBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
         LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ctLp.rightMargin = uiKit.dp(6);
         topBar.addView(composeToggleBtn, ctLp);
 
-        topBar.addView(glassIconBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> storyStore.refreshEpisodes()));
+        TextView refBtn = glassIconBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> storyStore.refreshEpisodes());
+        refBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
+        topBar.addView(refBtn);
         col.addView(topBar);
+
+        // Row 2: Full-width live status strip + right-aligned Clear Watched pill (zero title crowding)
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        subRow.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(12));
+
+        shelfSubTv = uiKit.tv("新剧自动离线缓存 · 🎙 Lyra 伴读", 11.5f, UiKit.MUTED);
+        shelfSubTv.setSingleLine(true);
+        shelfSubTv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        subLp.rightMargin = uiKit.dp(8);
+        subRow.addView(shelfSubTv, subLp);
+
+        clearCacheBtn = glassIconBtn("🧹 清已看", 0xFF3a1a12, 0xFFfde68a, this::onClearCacheClicked);
+        clearCacheBtn.setTextSize(11f);
+        clearCacheBtn.setPadding(uiKit.dp(9), uiKit.dp(4), uiKit.dp(9), uiKit.dp(4));
+        clearCacheBtn.setVisibility(View.GONE);
+        subRow.addView(clearCacheBtn);
+        col.addView(subRow);
 
         // Filter pills row
         HorizontalScrollView fScroll = new HorizontalScrollView(this);
