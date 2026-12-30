@@ -59,6 +59,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private SettingsDrawerController settings;
     private FilterSheetController filterSheet;
     private SrTabController srTab;
+    private StoryTabController storyTab;
     private FeedAdapter adapter;
 
     private List<FeedItem> displayItems = new ArrayList<>();
@@ -67,19 +68,20 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
 
     private boolean onlyMarked = false;
     private boolean srTabMode = false;
+    private boolean storyTabMode = false;
     private boolean onlyKeepers = false;
     private FeedFilter activeFilter = FeedFilter.NONE;
     private boolean shuffled = false;
     private long shuffleSeed = System.currentTimeMillis();
     private int cols = 2;
 
-    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, lastSrTabOn = false, lastFilterOn = false, chipStyleInit = false;
+    private boolean lastModeChipMarked = false, lastKeeperChipOn = false, lastSrTabOn = false, lastStoryTabOn = false, lastFilterOn = false, chipStyleInit = false;
     private volatile int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
     private boolean pendingDataRefresh = false;
 
     private FrameLayout feedWrap;
     private ListView list;
-    private TextView statusTv, modeChip, srTabChip, filterChip, clearFilterChip, keeperChip, orderChip, layoutBtn;
+    private TextView statusTv, modeChip, storyTabChip, srTabChip, filterChip, clearFilterChip, keeperChip, orderChip, layoutBtn;
     private TextView clearSeenChip, exportMarkedChip, retrySaveChip, emptyHint;
     private PulseDot statusDot;
     private ScaleGestureDetector pinch;
@@ -131,6 +133,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         requestNotificationPermissionIfNeeded();
         BackgroundWorkService.syncState(this);
         sync.syncNow(false);
+        if (storyTab != null) storyTab.refreshEpisodes(true);
         if (autoSave.isAutoSaveOnMark() && store.autoSaveQueueSize() > 0) {
             autoSave.triggerQueue(false);
         }
@@ -208,6 +211,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         updateChipLabels();
         updateStatusLine();
         if (srTab != null && srTabMode) srTab.refresh();
+        if (storyTab != null && storyTabMode) storyTab.refreshEpisodes(true);
     }
 
     @Override protected void onPause() {
@@ -222,6 +226,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         app.setUiListener(null);
         app.setActiveViewerProvider(null);
         if (srTab != null) srTab.detach();
+        if (storyTab != null) storyTab.shutdown();
         if (viewer != null) viewer.shutdown();
         decodePool.shutdownNow();
     }
@@ -232,6 +237,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     }
 
     @Override public void onBackPressed() {
+        if (storyTab != null && storyTab.isOverlayVisible()) {
+            storyTab.closeReader();
+            return;
+        }
         if (viewer != null && viewer.isVisible()) {
             viewer.close(false);
             return;
@@ -244,6 +253,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             settings.close();
             return;
         }
+        if (storyTabMode) {
+            setStoryTabMode(false);
+            return;
+        }
         if (srTabMode) {
             setSrTabMode(false);
             return;
@@ -254,7 +267,8 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         if (viewer != null && viewer.isVisible()) {
             if (viewer.handleDispatchTouch(ev)) return true;
-        } else if (!srTabMode
+        } else if (!srTabMode && !storyTabMode
+                && (storyTab == null || !storyTab.isOverlayVisible())
                 && (settings == null || !settings.isVisible())
                 && (filterSheet == null || !filterSheet.isVisible())) {
             pinch.onTouchEvent(ev);
@@ -341,6 +355,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         bodyStack.addView(srTab.buildView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        storyTab = new StoryTabController(this, prefs, uiKit, haptics, ui, this::updateChipLabels);
+        bodyStack.addView(storyTab.buildShelfView(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         main.addView(bodyStack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         rootFrame.addView(main, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -362,6 +380,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
                     }
                 });
         rootFrame.addView(viewer.buildView(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        rootFrame.addView(storyTab.buildOverlayView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         settings = new SettingsDrawerController(this, app, uiKit, prefs, store, sync, autoSave, haptics, decodePool, ui,
@@ -419,7 +440,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         });
         topRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        TextView syncBtn = uiKit.pill("↻", UiKit.SURFACE2, UiKit.TEXT, () -> sync.syncNow(true));
+        TextView syncBtn = uiKit.pill("↻", UiKit.SURFACE2, UiKit.TEXT, () -> {
+            if (storyTabMode && storyTab != null) storyTab.refreshEpisodes(false);
+            else sync.syncNow(true);
+        });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sp.rightMargin = uiKit.dp(6);
@@ -444,8 +468,8 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         chips.setGravity(Gravity.CENTER_VERTICAL);
 
         modeChip = uiKit.pill("Feed", UiKit.ACCENT, Color.WHITE, () -> {
-            if (srTabMode) {
-                setSrTabMode(false);
+            if (srTabMode || storyTabMode) {
+                setActiveSubTab(0);
                 return;
             }
             onlyMarked = !onlyMarked;
@@ -453,6 +477,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             rebuildDisplay();
             animateListSwap();
         });
+        storyTabChip = uiKit.pill("🎬 小剧场", UiKit.SURFACE2, UiKit.TEXT, () -> setStoryTabMode(!storyTabMode));
         srTabChip = uiKit.pill("✦ 实验 SR", UiKit.SURFACE2, UiKit.TEXT, () -> setSrTabMode(!srTabMode));
         filterChip = uiKit.pill("🔍 筛选", UiKit.SURFACE2, UiKit.TEXT, () -> {
             if (filterSheet != null) filterSheet.open();
@@ -492,6 +517,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         retrySaveChip = uiKit.pill("↻ 重试存图", 0xFF7c2d12, 0xFFfde68a, this::retryFailedAutoSaves);
 
         uiKit.addChip(chips, modeChip);
+        uiKit.addChip(chips, storyTabChip);
         uiKit.addChip(chips, srTabChip);
         uiKit.addChip(chips, filterChip);
         uiKit.addChip(chips, clearFilterChip);
@@ -507,10 +533,24 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     }
 
     private void setSrTabMode(boolean on) {
-        if (srTabMode == on) return;
-        srTabMode = on;
-        if (feedWrap != null) feedWrap.setVisibility(on ? View.GONE : View.VISIBLE);
-        if (srTab != null) srTab.setVisible(on);
+        setActiveSubTab(on ? 1 : 0);
+    }
+
+    private void setStoryTabMode(boolean on) {
+        setActiveSubTab(on ? 2 : 0);
+    }
+
+    /** 0 = Feed, 1 = SR Tab, 2 = Story Theater Tab */
+    private void setActiveSubTab(int tab) {
+        boolean nextSr = (tab == 1);
+        boolean nextStory = (tab == 2);
+        if (srTabMode == nextSr && storyTabMode == nextStory) return;
+        srTabMode = nextSr;
+        storyTabMode = nextStory;
+        boolean inFeed = (!srTabMode && !storyTabMode);
+        if (feedWrap != null) feedWrap.setVisibility(inFeed ? View.VISIBLE : View.GONE);
+        if (srTab != null) srTab.setVisible(srTabMode);
+        if (storyTab != null) storyTab.setVisible(storyTabMode);
         updateChipLabels();
     }
 
@@ -602,15 +642,21 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     }
 
     private void updateChipLabels() {
+        boolean inSubTab = srTabMode || storyTabMode;
         modeChip.setText(onlyMarked ? "♥ Marked (" + store.markedCount() + ")" : "Feed (" + store.unseenLocalCount() + ")");
-        if (!chipStyleInit || lastModeChipMarked != onlyMarked || lastSrTabOn != srTabMode) {
-            if (srTabMode) {
+        if (!chipStyleInit || lastModeChipMarked != onlyMarked || lastSrTabOn != srTabMode || lastStoryTabOn != storyTabMode) {
+            if (inSubTab) {
                 modeChip.setBackground(uiKit.ripple(uiKit.rounded(UiKit.SURFACE2, 20), 20));
                 modeChip.setTextColor(UiKit.TEXT);
             } else {
                 modeChip.setBackground(uiKit.ripple(
                         onlyMarked ? uiKit.rounded(0xFFd63384, 20) : uiKit.gradient(20, UiKit.ACCENT, UiKit.ACCENT2), 20));
                 modeChip.setTextColor(Color.WHITE);
+            }
+            if (storyTabChip != null) {
+                storyTabChip.setBackground(uiKit.ripple(
+                        storyTabMode ? uiKit.gradient(20, 0xFFf59e0b, UiKit.ACCENT) : uiKit.rounded(UiKit.SURFACE2, 20), 20));
+                storyTabChip.setTextColor(storyTabMode ? Color.WHITE : UiKit.TEXT);
             }
             if (srTabChip != null) {
                 srTabChip.setBackground(uiKit.ripple(
@@ -619,6 +665,16 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             }
             lastModeChipMarked = onlyMarked;
             lastSrTabOn = srTabMode;
+            lastStoryTabOn = storyTabMode;
+        }
+        if (storyTabChip != null && storyTab != null) {
+            if (storyTab.hasActiveEpisode()) {
+                storyTabChip.setText("🎬 小剧场 · 拍摄中");
+            } else if (storyTab.getEpisodeCount() > 0) {
+                storyTabChip.setText("🎬 小剧场 (" + storyTab.getEpisodeCount() + ")");
+            } else {
+                storyTabChip.setText("🎬 小剧场");
+            }
         }
         if (srTabChip != null) {
             int p = app.localSr != null ? app.localSr.getPendingCount() : 0;
@@ -626,7 +682,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         }
         boolean filtOn = activeFilter != null && activeFilter.isActive();
         if (filterChip != null) {
-            filterChip.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
+            filterChip.setVisibility(inSubTab ? View.GONE : View.VISIBLE);
             filterChip.setText(filtOn ? ("🔍 " + activeFilter.describeShort()) : "🔍 筛选");
             if (!chipStyleInit || lastFilterOn != filtOn) {
                 filterChip.setBackground(uiKit.ripple(
@@ -636,10 +692,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             }
         }
         if (clearFilterChip != null) {
-            clearFilterChip.setVisibility((!srTabMode && filtOn) ? View.VISIBLE : View.GONE);
+            clearFilterChip.setVisibility((!inSubTab && filtOn) ? View.VISIBLE : View.GONE);
         }
         if (keeperChip != null) {
-            keeperChip.setVisibility((srTabMode || onlyMarked) ? View.GONE : View.VISIBLE);
+            keeperChip.setVisibility((inSubTab || onlyMarked) ? View.GONE : View.VISIBLE);
             keeperChip.setText(onlyKeepers ? "★ 仅精选" : "★ 精选");
             if (!chipStyleInit || lastKeeperChipOn != onlyKeepers) {
                 keeperChip.setBackground(uiKit.ripple(
@@ -649,18 +705,18 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             }
         }
         chipStyleInit = true;
-        orderChip.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
+        orderChip.setVisibility(inSubTab ? View.GONE : View.VISIBLE);
         orderChip.setText(shuffled ? "Shuffle" : "Oldest");
-        layoutBtn.setVisibility(srTabMode ? View.GONE : View.VISIBLE);
+        layoutBtn.setVisibility(inSubTab ? View.GONE : View.VISIBLE);
         layoutBtn.setText("x" + cols);
-        if (clearSeenChip != null) clearSeenChip.setVisibility((srTabMode || onlyMarked) ? View.GONE : View.VISIBLE);
+        if (clearSeenChip != null) clearSeenChip.setVisibility((inSubTab || onlyMarked) ? View.GONE : View.VISIBLE);
         if (exportMarkedChip != null) {
-            exportMarkedChip.setVisibility((!srTabMode && onlyMarked) ? View.VISIBLE : View.GONE);
+            exportMarkedChip.setVisibility((!inSubTab && onlyMarked) ? View.VISIBLE : View.GONE);
             exportMarkedChip.setText(autoSave.isBatchExporting() ? "导出中…" : "↓ 导出高清");
         }
         if (retrySaveChip != null) {
             int fc = store.autoSaveFailedCount();
-            retrySaveChip.setVisibility((!srTabMode && fc > 0) ? View.VISIBLE : View.GONE);
+            retrySaveChip.setVisibility((!inSubTab && fc > 0) ? View.VISIBLE : View.GONE);
             if (fc > 0) retrySaveChip.setText("↻ 重试存图 (" + fc + ")");
         }
     }

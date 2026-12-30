@@ -18,11 +18,11 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 24 --version-name 2.5.1 \
+  --version-code 25 --version-name 2.6.0 \
   -o build/base.apk
 
 # 3. Java -> DEX
-javac --release 11 -Xlint:-options -cp "$AJ" -d build/classes $(find src -name '*.java')
+javac -encoding UTF-8 --release 11 -Xlint:-options -cp "$AJ" -d build/classes $(find src -name '*.java')
 "$BT/d8" --release --min-api 29 --lib "$AJ" --output build/apk $(find build/classes -name '*.class')
 
 # 4. Bundle native JNI + QAIRT 2.53.40 HTP V73/V75/V79/V81 runtime libs (compressed ~23 MB)
