@@ -163,7 +163,7 @@ public class SnapTest {
         MainActivity m = launch(MainActivity.class, null);
         shot(m, "01_feed");
         click(m, "⚙"); shot(m, "02_settings");
-        m.onBackPressed(); settle(600);
+        sheetGestures(m);
         click(m, "筛选"); shot(m, "03_filter");
         m.onBackPressed(); settle(600);
         ViewGroup list = findList(m.getWindow().getDecorView());
@@ -178,6 +178,16 @@ public class SnapTest {
         StoryReaderActivity r = launch(StoryReaderActivity.class,
                 new android.content.Intent().putExtra(StoryReaderActivity.EXTRA_EPISODE_ID, "ep0"));
         shot(r, "07_reader");
+        View stage = r.getWindow().getDecorView();
+        float sx = stage.getWidth() / 2f, sy = stage.getHeight() * 0.3f;
+        swipe(r, sx + 40, sy, sx - 40, sy); // ~20dp: too short to count, must not act as a tap
+        settle(500);
+        check(findAny(stage, "1 / 5"), "short drag does nothing");
+        swipe(r, sx + 250, sy, sx - 250, sy);
+        settle(700);
+        check(findAny(stage, "2 / 5"), "reader swipe turns the panel");
+        swipe(r, sx - 250, sy, sx + 250, sy);
+        settle(700);
         for (int i = 0; i < 4; i++) click(r, "下一格");
         shot(r, "08_finale");
         shot(launch(WishlistActivity.class, null), "09_wishlist");
@@ -214,6 +224,33 @@ public class SnapTest {
             for (int i = 0; i < g.getChildCount(); i++) if (findAny(g.getChildAt(i), text)) return true;
         }
         return false;
+    }
+
+    static void sheetGestures(MainActivity m) throws Exception {
+        View root = m.getWindow().getDecorView();
+        TextView title = (TextView) find(root, "Settings & Sync");
+        int[] loc = new int[2];
+        title.getLocationOnScreen(loc);
+        float x = loc[0] + 40, y = loc[1] + 20;
+        swipeSlow(m, x, y, x, y + 120);
+        settle(700);
+        View sheet = (View) title.getParent().getParent();
+        check(title.isShown() && sheet.getTranslationY() == 0f, "small drag springs back");
+        swipe(m, x, y, x, y + 900);
+        settle(700);
+        check(!title.isShown(), "drag down dismisses the sheet");
+    }
+
+    /** Same as swipe() but too slow to register as a fling. */
+    static void swipeSlow(Activity a, float x0, float y0, float x1, float y1) {
+        long t = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i <= 8; i++) {
+            float f = Math.min(1f, i / 7f);
+            android.view.MotionEvent e = android.view.MotionEvent.obtain(t, t + i * 120,
+                    i == 0 ? 0 : (i == 8 ? 1 : 2), x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0);
+            a.dispatchTouchEvent(e);
+            e.recycle();
+        }
     }
 
     static void check(boolean ok, String what) {

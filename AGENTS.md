@@ -12,6 +12,7 @@ Cross-session memory. Read this and `TODO.md` first; update both as you go.
   Needs JDK 17 and `$ANDROID_HOME` with `platforms/android-34`, `build-tools/34.0.0`.
 - `tools/snapshot/run.sh` renders every screen with seeded fake data to `/tmp/snaps/*.png`
   (Robolectric native graphics, ~20 s after first run). Look at them after visual changes.
+  It also runs touch-gesture assertions (viewer paging/dismiss, sheet drag, reader swipe).
   Software canvas: outline clipping / elevation are not rendered.
 - No emulator in the sandbox (no KVM). Gesture/haptic feel needs a real device.
 

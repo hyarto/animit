@@ -27,6 +27,18 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Theater: full rebuild on each store change flickers
 - [x] Reader: panel transitions, subtitle/finale motion
 - [x] Activity open/close transitions
-- [ ] Wishlist / SR Lab list motion and consistency
+- [x] Wishlist / SR Lab list motion and consistency
+
+## Next: needs a real phone (ideally the Fold6)
+- [ ] `bash app/build_apk.sh` with NDK + QAIRT (only javac/aapt2/d8 verified in the sandbox)
+- [ ] Feel check: hero open/close, stagger entrances, sheet drag vs. ScrollView, predictive-back / activity transitions
+- [ ] Gesture thresholds (600dp/s flick, 72dp page, 90dp dismiss)
+- [ ] Fold/unfold with viewer or reader open
+
+## Ideas not done
+- Header collapses while scrolling the feed
+- Viewer: neighbour image follows the finger (real pager) instead of exit/enter
+- Replace AlertDialogs in Wishlist / Theater with SheetLayer menus
 
 ## Log
+- Polish pass: foundations, feed, viewer, story/reader/wishlist/SR, gesture regressions in `tools/snapshot`.
