@@ -4,7 +4,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 
 ## 0. Setup
 - [x] AGENTS.md / TODO.md / tools/check.sh
-- [ ] Off-device screenshot harness
+- [x] Off-device screenshot harness (`tools/snapshot/run.sh`)
 
 ## 1. Foundations
 - [ ] pressable: no shrink flicker while scrolling, never stuck

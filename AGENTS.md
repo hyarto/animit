@@ -10,6 +10,9 @@ Cross-session memory. Read this and `TODO.md` first; update both as you go.
 ## Verify without NDK/QAIRT
 - `tools/check.sh` — aapt2 + javac + d8. Must pass before every commit.
   Needs JDK 17 and `$ANDROID_HOME` with `platforms/android-34`, `build-tools/34.0.0`.
+- `tools/snapshot/run.sh` renders every screen with seeded fake data to `/tmp/snaps/*.png`
+  (Robolectric native graphics, ~20 s after first run). Look at them after visual changes.
+  Software canvas: outline clipping / elevation are not rendered.
 - No emulator in the sandbox (no KVM). Gesture/haptic feel needs a real device.
 
 ## Rules
