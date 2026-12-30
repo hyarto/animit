@@ -251,6 +251,16 @@ public class SnapTest {
         check(findAny(c.get().getWindow().getDecorView(), "Animit Remote"), "feed after recreate");
     }
 
+    /** Unfolded foldable: settings content is width-capped and centred. */
+    @Test @Config(sdk = 34, application = AnimitApp.class, qualifiers = "w884dp-h1000dp-xhdpi")
+    public void unfolded() throws Exception {
+        seed();
+        MainActivity m = launch(MainActivity.class, null);
+        shot(m, "12_unfolded_feed");
+        tab(m, "设置");
+        shot(m, "13_unfolded_settings");
+    }
+
     /** Bottom navigation: every destination renders, and the feed keeps its content and position. */
     static void tabs(MainActivity m) throws Exception {
         View root = m.getWindow().getDecorView();
