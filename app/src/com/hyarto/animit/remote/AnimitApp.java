@@ -27,6 +27,7 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     LocalSrEngine localSr;
     AutoSaveManager autoSave;
     StoryStore storyStore;
+    WishlistStore wishlistStore;
 
     volatile boolean remoteOnline = false;
     volatile boolean remoteSyncing = false;
@@ -77,6 +78,8 @@ public final class AnimitApp extends Application implements SyncManager.Listener
             notifyUiState();
         });
         storyStore.refreshEpisodes();
+        wishlistStore = new WishlistStore(this, prefs, ui);
+        wishlistStore.syncAsync(true);
         sync.registerWifiCallback();
     }
 
@@ -149,6 +152,9 @@ public final class AnimitApp extends Application implements SyncManager.Listener
     // --------------------------------------------------------- SyncManager.Listener
     @Override public void onState(boolean online, boolean syncing, String message) {
         if (hqFetcher != null) hqFetcher.setLanOnlineHint(online);
+        if (online && wishlistStore != null && wishlistStore.getPendingCount() > 0) {
+            wishlistStore.syncAsync(false);
+        }
         ui.post(() -> {
             remoteOnline = online;
             remoteSyncing = syncing;

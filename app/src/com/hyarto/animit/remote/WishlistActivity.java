@@ -8,8 +8,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -23,27 +21,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Dedicated Activity for the Lyra Salon Wishlist & Wish Composer ("莱拉许愿池").
- * Lets the user browse multi-season syllabi (e.g. 48-episode Heidegger seminar),
- * submit new episode wishes or series directly to Box .16, prioritize/delete wishes,
- * and tap any completed wish to jump straight into StoryReaderActivity.
+ * Backed by offline-first WishlistStore: works seamlessly in Airplane Mode
+ * (browse cached syllabus, create new series, add/prioritize/delete wishes),
+ * and automatically syncs pending wishes to Box .16 when LAN reconnects.
  */
-public final class WishlistActivity extends Activity {
+public final class WishlistActivity extends Activity implements WishlistStore.Listener {
     private static final int BG_DEEP = 0xFF09090f;
     private static final int CARD_GLASS = 0xFF13131d;
     private static final int CARD_GLASS2 = 0xFF1b1b29;
@@ -62,49 +49,16 @@ public final class WishlistActivity extends Activity {
         ctx.startActivity(new Intent(ctx, WishlistActivity.class));
     }
 
-    static final class SeriesMeta {
-        String id;
-        String title;
-        String subtitle;
-        int total;
-        int done;
-        int queued;
-    }
-
-    static final class WishItem {
-        String id;
-        String seriesId;
-        int season;
-        String seasonTitle;
-        int epNo;
-        String title;
-        String germanTerm;
-        String angle;
-        String visualVibe;
-        int priority;
-        String status;
-        String episodeId;
-        String addedAt;
-        String doneAt;
-    }
-
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService netExec = Executors.newSingleThreadExecutor();
     private AnimitApp app;
+    private WishlistStore wishlistStore;
     private Haptics haptics;
     private UiKit uiKit;
 
-    private final List<SeriesMeta> seriesList = new ArrayList<>();
-    private final List<WishItem> allItems = new ArrayList<>();
-    private int totalCount = 0;
-    private int doneCount = 0;
-    private int queuedCount = 0;
-
+    private WishlistStore.Snapshot snap;
     private String targetSeriesId = "salon_inbox";
     private String filterSeriesId = ""; // "" = all
     private String filterStatus = STATUS_QUEUED;
     private boolean urgentPriority = true;
-    private boolean submitting = false;
 
     private TextView subTitleTv;
     private LinearLayout targetSeriesRow;
@@ -121,6 +75,7 @@ public final class WishlistActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         app = (AnimitApp) getApplication();
+        wishlistStore = app.wishlistStore;
         haptics = new Haptics(this);
         haptics.setLevel(app.prefs.getHapticLevel());
         uiKit = new UiKit(this, haptics);
@@ -129,20 +84,26 @@ public final class WishlistActivity extends Activity {
         getWindow().setNavigationBarColor(BG_DEEP);
 
         setContentView(buildUi());
-        fetchWishlist(false);
+        snap = wishlistStore.getSnapshot();
+        renderAll();
     }
 
-    @Override protected void onDestroy() {
-        netExec.shutdownNow();
-        super.onDestroy();
+    @Override protected void onStart() {
+        super.onStart();
+        wishlistStore.addListener(this);
+        snap = wishlistStore.getSnapshot();
+        renderAll();
+        wishlistStore.syncAsync(true);
     }
 
-    private String baseUrl() {
-        String s = app != null && app.prefs != null ? app.prefs.getServerUrl() : "http://192.168.124.16:18090";
-        if (s == null || s.trim().isEmpty()) return "http://192.168.124.16:18090";
-        s = s.trim();
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
-        return s;
+    @Override protected void onStop() {
+        super.onStop();
+        wishlistStore.removeListener(this);
+    }
+
+    @Override public void onWishlistChanged() {
+        snap = wishlistStore.getSnapshot();
+        renderAll();
     }
 
     private View buildUi() {
@@ -169,7 +130,11 @@ public final class WishlistActivity extends Activity {
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView titleTv = uiKit.tv("✨ 莱拉许愿池", 20f, Color.WHITE);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
         subTitleTv = uiKit.tv("正在同步愿望清单…", 11.5f, UiKit.MUTED);
+        subTitleTv.setSingleLine(true);
+        subTitleTv.setEllipsize(TextUtils.TruncateAt.END);
         titleBox.addView(titleTv);
         titleBox.addView(subTitleTv);
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -180,7 +145,10 @@ public final class WishlistActivity extends Activity {
         nsLp.rightMargin = uiKit.dp(6);
         topBar.addView(newSeriesBtn, nsLp);
 
-        topBar.addView(glassBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> fetchWishlist(true)));
+        topBar.addView(glassBtn("↻", CARD_GLASS2, UiKit.TEXT, () -> {
+            wishlistStore.syncAsync(true);
+            Toast.makeText(this, "正在同步许愿池…", Toast.LENGTH_SHORT).show();
+        }));
         col.addView(topBar);
 
         // Quick Wish Composer Card
@@ -243,7 +211,7 @@ public final class WishlistActivity extends Activity {
         card.setBackground(glassBox(CARD_GLASS, BORDER_GOLD, 18));
         card.setPadding(uiKit.dp(14), uiKit.dp(13), uiKit.dp(14), uiKit.dp(13));
 
-        TextView head = uiKit.tv("🌠 丢一个想看的选题给莱拉", 13f, GOLD);
+        TextView head = uiKit.tv("🌠 丢一个想看的选题给莱拉（支持离线许愿）", 13f, GOLD);
         head.setTypeface(Typeface.DEFAULT_BOLD);
         head.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
         card.addView(head);
@@ -320,81 +288,7 @@ public final class WishlistActivity extends Activity {
         }
     }
 
-    private void fetchWishlist(boolean showToast) {
-        netExec.execute(() -> {
-            try {
-                String raw = httpRequest("GET", baseUrl() + "/api/stories/wishlist", null);
-                JSONObject d = new JSONObject(raw);
-                if (!d.optBoolean("ok", false)) throw new RuntimeException(d.optString("error", "API error"));
-                List<SeriesMeta> sList = new ArrayList<>();
-                JSONArray sArr = d.optJSONArray("series");
-                if (sArr != null) {
-                    for (int i = 0; i < sArr.length(); i++) {
-                        JSONObject o = sArr.optJSONObject(i);
-                        if (o == null) continue;
-                        SeriesMeta sm = new SeriesMeta();
-                        sm.id = o.optString("id", "");
-                        sm.title = o.optString("title", sm.id);
-                        sm.subtitle = o.optString("subtitle", "");
-                        sm.total = o.optInt("total", 0);
-                        sm.done = o.optInt("done", 0);
-                        sm.queued = o.optInt("queued", 0);
-                        sList.add(sm);
-                    }
-                }
-                List<WishItem> iList = new ArrayList<>();
-                JSONArray iArr = d.optJSONArray("items");
-                if (iArr != null) {
-                    for (int i = 0; i < iArr.length(); i++) {
-                        JSONObject o = iArr.optJSONObject(i);
-                        if (o == null) continue;
-                        WishItem w = new WishItem();
-                        w.id = o.optString("id", "");
-                        w.seriesId = o.optString("series_id", "salon_inbox");
-                        w.season = o.optInt("season", 0);
-                        w.seasonTitle = o.optString("season_title", "");
-                        w.epNo = o.optInt("ep_no", 0);
-                        w.title = o.optString("title", "");
-                        w.germanTerm = o.optString("german_term", "");
-                        w.angle = o.optString("angle", "");
-                        w.visualVibe = o.optString("visual_vibe", "");
-                        w.priority = o.optInt("priority", 2);
-                        w.status = o.optString("status", STATUS_QUEUED);
-                        w.episodeId = o.isNull("episode_id") ? null : o.optString("episode_id", null);
-                        w.addedAt = o.optString("added_at", "");
-                        w.doneAt = o.isNull("done_at") ? null : o.optString("done_at", null);
-                        iList.add(w);
-                    }
-                }
-                int tot = d.optInt("total", iList.size());
-                int dn = d.optInt("done", 0);
-                int qd = d.optInt("queued", 0);
-                ui.post(() -> {
-                    seriesList.clear();
-                    seriesList.addAll(sList);
-                    allItems.clear();
-                    allItems.addAll(iList);
-                    totalCount = tot;
-                    doneCount = dn;
-                    queuedCount = qd;
-                    renderAll();
-                    if (showToast) {
-                        Toast.makeText(WishlistActivity.this, "已刷新许愿池 (" + tot + " 条)", Toast.LENGTH_SHORT).show();
-                    }
-                });
-            } catch (Exception e) {
-                ui.post(() -> {
-                    subTitleTv.setText("连接 .16 失败：" + e.getMessage());
-                    if (showToast) {
-                        Toast.makeText(WishlistActivity.this, "刷新失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
-                    }
-                });
-            }
-        });
-    }
-
     private void submitWish() {
-        if (submitting) return;
         String title = titleInput.getText() != null ? titleInput.getText().toString().trim() : "";
         String angle = angleInput.getText() != null ? angleInput.getText().toString().trim() : "";
         if (title.isEmpty()) {
@@ -404,42 +298,15 @@ public final class WishlistActivity extends Activity {
             return;
         }
         hideKeyboard();
-        submitting = true;
-        submitBtn.setText("许愿中…");
         final String sid = targetSeriesId;
         final int prio = urgentPriority ? 1 : 2;
+        titleInput.setText("");
+        angleInput.setText("");
+        filterStatus = STATUS_QUEUED;
+        haptics.confirmDone();
 
-        netExec.execute(() -> {
-            try {
-                JSONObject body = new JSONObject();
-                body.put("title", title);
-                body.put("series_id", sid);
-                body.put("angle", angle);
-                body.put("priority", prio);
-                body.put("source", "phone");
-                String raw = httpRequest("POST", baseUrl() + "/api/stories/wishlist/add", body.toString());
-                JSONObject res = new JSONObject(raw);
-                if (!res.optBoolean("ok", false)) throw new RuntimeException(res.optString("error", "提交失败"));
-                JSONObject item = res.optJSONObject("item");
-                String wid = item != null ? item.optString("id", "") : "";
-                ui.post(() -> {
-                    submitting = false;
-                    submitBtn.setText("✨ 投入许愿池");
-                    titleInput.setText("");
-                    angleInput.setText("");
-                    haptics.confirmDone();
-                    Toast.makeText(WishlistActivity.this, "✨ 许愿成功 [" + wid + "]，莱拉收到啦！", Toast.LENGTH_LONG).show();
-                    filterStatus = STATUS_QUEUED;
-                    fetchWishlist(false);
-                });
-            } catch (Exception e) {
-                ui.post(() -> {
-                    submitting = false;
-                    submitBtn.setText("✨ 投入许愿池");
-                    Toast.makeText(WishlistActivity.this, "许愿失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
-                });
-            }
-        });
+        wishlistStore.addWish(sid, title, angle, prio, (online, wid, msg) ->
+                Toast.makeText(WishlistActivity.this, msg, Toast.LENGTH_SHORT).show());
     }
 
     private void showNewSeriesDialog() {
@@ -464,24 +331,10 @@ public final class WishlistActivity extends Activity {
                     String title = nameEt.getText() != null ? nameEt.getText().toString().trim() : "";
                     String sub = subEt.getText() != null ? subEt.getText().toString().trim() : "";
                     if (title.isEmpty()) return;
-                    netExec.execute(() -> {
-                        try {
-                            JSONObject body = new JSONObject();
-                            body.put("title", title);
-                            body.put("subtitle", sub);
-                            String raw = httpRequest("POST", baseUrl() + "/api/stories/wishlist/series", body.toString());
-                            JSONObject res = new JSONObject(raw);
-                            if (!res.optBoolean("ok", false)) throw new RuntimeException(res.optString("error", "创建失败"));
-                            JSONObject s = res.optJSONObject("series");
-                            String newId = s != null ? s.optString("id", "salon_inbox") : "salon_inbox";
-                            ui.post(() -> {
-                                targetSeriesId = newId;
-                                Toast.makeText(WishlistActivity.this, "已创建系列《" + title + "》", Toast.LENGTH_SHORT).show();
-                                fetchWishlist(false);
-                            });
-                        } catch (Exception e) {
-                            ui.post(() -> Toast.makeText(WishlistActivity.this, "创建失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
-                        }
+                    wishlistStore.createSeries(title, sub, (online, sid, msg) -> {
+                        targetSeriesId = sid;
+                        Toast.makeText(WishlistActivity.this, msg, Toast.LENGTH_SHORT).show();
+                        renderAll();
                     });
                 })
                 .setNegativeButton("取消", null)
@@ -489,7 +342,18 @@ public final class WishlistActivity extends Activity {
     }
 
     private void renderAll() {
-        subTitleTv.setText("共 " + totalCount + " 个愿望 · 已拍 " + doneCount + " · 待拍 " + queuedCount);
+        if (snap == null) return;
+        if (snap.pendingOutboxCount > 0) {
+            subTitleTv.setText("☁ 离线待同步 " + snap.pendingOutboxCount + " 条 · 共 "
+                    + snap.total + " 愿望 (待拍 " + snap.queued + ")");
+            subTitleTv.setTextColor(UiKit.WARN_AMBER);
+        } else if (snap.offline) {
+            subTitleTv.setText("离线模式 · 本地已存 " + snap.total + " 条 · 支持随时离线许愿");
+            subTitleTv.setTextColor(UiKit.OK_GREEN);
+        } else {
+            subTitleTv.setText("共 " + snap.total + " 个愿望 · 已拍 " + snap.done + " · 待拍 " + snap.queued);
+            subTitleTv.setTextColor(UiKit.MUTED);
+        }
         rebuildTargetSeriesRow();
         rebuildFilterSeriesRow();
         renderList();
@@ -497,9 +361,10 @@ public final class WishlistActivity extends Activity {
 
     private void rebuildTargetSeriesRow() {
         targetSeriesRow.removeAllViews();
-        for (SeriesMeta sm : seriesList) {
+        for (WishlistStore.SeriesMeta sm : snap.series) {
             boolean sel = sm.id.equals(targetSeriesId);
             String lbl = sm.id.equals("salon_inbox") ? "📥 自由愿望箱" : ("📚 " + shortTitle(sm.title));
+            if (sm.pendingLocal) lbl = lbl + " ☁";
             TextView chip = uiKit.pill(lbl, sel ? GOLD_DEEP : CARD_GLASS2, sel ? 0xFF14100a : UiKit.TEXT, () -> {
                 targetSeriesId = sm.id;
                 rebuildTargetSeriesRow();
@@ -513,7 +378,7 @@ public final class WishlistActivity extends Activity {
     private void rebuildFilterSeriesRow() {
         filterSeriesRow.removeAllViews();
         boolean allSel = filterSeriesId.isEmpty();
-        TextView allChip = uiKit.pill("全部 (" + totalCount + ")", allSel ? UiKit.ACCENT : CARD_GLASS2,
+        TextView allChip = uiKit.pill("全部 (" + snap.total + ")", allSel ? UiKit.ACCENT : CARD_GLASS2,
                 allSel ? Color.WHITE : UiKit.TEXT, () -> {
                     filterSeriesId = "";
                     rebuildFilterSeriesRow();
@@ -522,7 +387,7 @@ public final class WishlistActivity extends Activity {
         allChip.setTextSize(12f);
         uiKit.addChip(filterSeriesRow, allChip);
 
-        for (SeriesMeta sm : seriesList) {
+        for (WishlistStore.SeriesMeta sm : snap.series) {
             boolean sel = sm.id.equals(filterSeriesId);
             String lbl = shortTitle(sm.title) + " (" + sm.done + "/" + sm.total + ")";
             TextView chip = uiKit.pill(lbl, sel ? UiKit.ACCENT : CARD_GLASS2,
@@ -537,6 +402,7 @@ public final class WishlistActivity extends Activity {
     }
 
     private void renderList() {
+        if (snap == null) return;
         String[] stKeys = new String[]{STATUS_QUEUED, STATUS_DONE, STATUS_ALL};
         for (int i = 0; i < 3; i++) {
             boolean sel = stKeys[i].equals(filterStatus);
@@ -546,8 +412,8 @@ public final class WishlistActivity extends Activity {
             statusPills[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
 
-        List<WishItem> shown = new ArrayList<>();
-        for (WishItem w : allItems) {
+        List<WishlistStore.WishItem> shown = new ArrayList<>();
+        for (WishlistStore.WishItem w : snap.items) {
             if (!filterSeriesId.isEmpty() && !filterSeriesId.equals(w.seriesId)) continue;
             if (!STATUS_ALL.equals(filterStatus) && !filterStatus.equals(w.status)) continue;
             shown.add(w);
@@ -563,13 +429,13 @@ public final class WishlistActivity extends Activity {
             emptyTv.setVisibility(View.VISIBLE);
             emptyTv.setText(STATUS_DONE.equals(filterStatus)
                     ? "这一栏还没有已拍成的剧集"
-                    : "这个愿望箱还是空的——在上面丢个选题给莱拉吧 ✨");
+                    : "这个愿望箱还是空的——在上面丢个选题给莱拉吧（离线也能加哦）✨");
             return;
         }
         emptyTv.setVisibility(View.GONE);
 
         String lastSeason = null;
-        for (WishItem w : shown) {
+        for (WishlistStore.WishItem w : shown) {
             String sec = !TextUtils.isEmpty(w.seasonTitle) ? w.seasonTitle : seriesTitleOf(w.seriesId);
             if (!sec.equals(lastSeason)) {
                 TextView secTv = uiKit.tv(sec, 12f, GOLD);
@@ -582,11 +448,12 @@ public final class WishlistActivity extends Activity {
         }
     }
 
-    private View buildWishCard(WishItem w) {
+    private View buildWishCard(WishlistStore.WishItem w) {
         boolean isDone = STATUS_DONE.equals(w.status);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(uiKit.ripple(glassBox(CARD_GLASS, isDone ? 0x384ADE80 : BORDER_SUBTLE, 16), 16));
+        int borderCol = w.pendingSync ? BORDER_GOLD : (isDone ? 0x384ADE80 : BORDER_SUBTLE);
+        card.setBackground(uiKit.ripple(glassBox(CARD_GLASS, borderCol, 16), 16));
         card.setPadding(uiKit.dp(13), uiKit.dp(11), uiKit.dp(13), uiKit.dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -603,6 +470,14 @@ public final class WishlistActivity extends Activity {
         idLp.rightMargin = uiKit.dp(6);
         headRow.addView(idBadge, idLp);
 
+        if (w.pendingSync) {
+            TextView pBadge = smallBadge("☁ 待同步", 0xFF2b2240, LAVENDER);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pLp.rightMargin = uiKit.dp(6);
+            headRow.addView(pBadge, pLp);
+        }
+
         if (isDone) {
             headRow.addView(smallBadge("✅ 已拍成", 0xFF133022, GREEN_OK));
         } else if (w.priority <= 1) {
@@ -614,8 +489,7 @@ public final class WishlistActivity extends Activity {
         headRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
 
         if (isDone && !TextUtils.isEmpty(w.episodeId)) {
-            TextView watchPill = smallBadge("▶ 立即观看", 0xFF2f2310, GOLD);
-            headRow.addView(watchPill);
+            headRow.addView(smallBadge("▶ 立即观看", 0xFF2f2310, GOLD));
         }
         card.addView(headRow);
 
@@ -658,8 +532,9 @@ public final class WishlistActivity extends Activity {
         return card;
     }
 
-    private void showWishDetailDialog(WishItem w) {
+    private void showWishDetailDialog(WishlistStore.WishItem w) {
         StringBuilder msg = new StringBuilder();
+        if (w.pendingSync) msg.append("☁ 状态：已离线保存，连上局域网后将自动同步至 Box .16\n\n");
         if (!TextUtils.isEmpty(w.germanTerm)) msg.append("核心概念：").append(w.germanTerm).append("\n\n");
         if (!TextUtils.isEmpty(w.angle)) msg.append("切入角度：\n").append(w.angle).append("\n\n");
         if (!TextUtils.isEmpty(w.visualVibe)) msg.append("预设舞台与穿搭：\n").append(w.visualVibe).append("\n\n");
@@ -672,45 +547,21 @@ public final class WishlistActivity extends Activity {
 
         if (!STATUS_DONE.equals(w.status)) {
             final int nextPrio = w.priority <= 1 ? 2 : 1;
-            b.setNeutralButton(nextPrio == 1 ? "🔥 设为插队优先" : "📌 取消插队", (d, which) -> updateWishPriority(w.id, nextPrio));
-            b.setNegativeButton("🗑 移除愿望", (d, which) -> deleteWish(w.id));
+            b.setNeutralButton(nextPrio == 1 ? "🔥 设为插队优先" : "📌 取消插队", (d, which) ->
+                    wishlistStore.updatePriority(w.id, nextPrio, (online, wid, resMsg) ->
+                            Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
+            b.setNegativeButton("🗑 移除愿望", (d, which) ->
+                    wishlistStore.deleteWish(w.id, (online, wid, resMsg) ->
+                            Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
         }
         b.show();
     }
 
-    private void updateWishPriority(String wid, int prio) {
-        netExec.execute(() -> {
-            try {
-                JSONObject body = new JSONObject();
-                body.put("priority", prio);
-                httpRequest("POST", baseUrl() + "/api/stories/wishlist/" + wid + "/status", body.toString());
-                ui.post(() -> {
-                    Toast.makeText(WishlistActivity.this, prio == 1 ? "🔥 已设为优先排期" : "已恢复常规排期", Toast.LENGTH_SHORT).show();
-                    fetchWishlist(false);
-                });
-            } catch (Exception e) {
-                ui.post(() -> Toast.makeText(WishlistActivity.this, "更新失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
-            }
-        });
-    }
-
-    private void deleteWish(String wid) {
-        netExec.execute(() -> {
-            try {
-                httpRequest("POST", baseUrl() + "/api/stories/wishlist/" + wid + "/delete", "{}");
-                ui.post(() -> {
-                    Toast.makeText(WishlistActivity.this, "已移除愿望 [" + wid + "]", Toast.LENGTH_SHORT).show();
-                    fetchWishlist(false);
-                });
-            } catch (Exception e) {
-                ui.post(() -> Toast.makeText(WishlistActivity.this, "移除失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
-            }
-        });
-    }
-
     private String seriesTitleOf(String sid) {
-        for (SeriesMeta sm : seriesList) {
-            if (sm.id.equals(sid)) return sm.title;
+        if (snap != null) {
+            for (WishlistStore.SeriesMeta sm : snap.series) {
+                if (sm.id.equals(sid)) return sm.title;
+            }
         }
         return sid;
     }
@@ -735,6 +586,7 @@ public final class WishlistActivity extends Activity {
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setBackground(uiKit.ripple(glassBox(bg, BORDER_SUBTLE, 16), 16));
         tv.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
+        uiKit.pressable(tv);
         tv.setOnClickListener(v -> {
             haptics.tick(v);
             onClick.run();
@@ -756,35 +608,5 @@ public final class WishlistActivity extends Activity {
             View v = getCurrentFocus();
             if (imm != null && v != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
         } catch (Throwable ignored) {}
-    }
-
-    private String httpRequest(String method, String urlStr, String jsonBody) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setRequestMethod(method);
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(12000);
-        conn.setRequestProperty("Accept", "application/json");
-        if (jsonBody != null) {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            byte[] out = jsonBody.getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(out);
-            }
-        }
-        int code = conn.getResponseCode();
-        InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        if (is != null) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-            is.close();
-        }
-        String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-        if (code < 200 || code >= 300) {
-            throw new RuntimeException("HTTP " + code + ": " + text);
-        }
-        return text;
     }
 }
