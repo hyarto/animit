@@ -20,7 +20,7 @@
         android:extractNativeLibs="true"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/AppTheme">
         <!-- FastRPC to Snapdragon Hexagon DSP (QNN HTP v75) -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <activity

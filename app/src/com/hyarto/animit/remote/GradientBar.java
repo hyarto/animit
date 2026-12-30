@@ -14,9 +14,12 @@ import android.view.View;
 final class GradientBar extends View {
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG), shine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF(); private final Matrix m = new Matrix();
-    private float target = 0, shown = 0; private LinearGradient shineGrad; private int lastW;
+    private float target = 0, shown = 0; private boolean shineOn = true; private LinearGradient shineGrad; private int lastW;
 
     GradientBar(Context c) { super(c); track.setColor(0xFF22222d); }
+
+    /** For static gauges (e.g. cache usage): no travelling shine, so no continuous redraw. */
+    void disableShine() { shineOn = false; }
 
     void setProgress(float p) { target = p; invalidate(); }
 
@@ -35,11 +38,18 @@ final class GradientBar extends View {
             c.save(); c.clipRect(0, 0, w, h); r.set(x, 0, x + seg, h); c.drawRoundRect(r, rad, rad, fill); c.restore();
         } else {
             shown += (target - shown) * 0.18f; if (Math.abs(target - shown) < 0.0005f) shown = target;
-            float fw = Math.max(h, w * shown);
-            r.set(0, 0, fw, h); c.drawRoundRect(r, rad, rad, fill);
-            float p = (now % 1500) / 1500f;
-            m.setTranslate(-w * 0.3f + p * (fw + w * 0.3f), 0); shineGrad.setLocalMatrix(m);
-            c.save(); c.clipRect(0, 0, fw, h); c.drawRoundRect(r, rad, rad, shine); c.restore();
+            if (shown > 0f) {
+                float fw = Math.max(h, w * shown);
+                r.set(0, 0, fw, h); c.drawRoundRect(r, rad, rad, fill);
+                if (shineOn && target < 1f) {
+                    float p = (now % 1500) / 1500f;
+                    m.setTranslate(-w * 0.3f + p * (fw + w * 0.3f), 0); shineGrad.setLocalMatrix(m);
+                    c.save(); c.clipRect(0, 0, fw, h); c.drawRoundRect(r, rad, rad, shine); c.restore();
+                    postInvalidateOnAnimation();
+                }
+            }
+            if (shown != target) postInvalidateOnAnimation();
+            return;
         }
         postInvalidateOnAnimation();
     }

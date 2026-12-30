@@ -16,7 +16,7 @@ mkdir -p build/apk/lib/arm64-v8a build/classes
 
 # 2. Resources + Manifest (NO 300MB .bin assets bundled inside APK!)
 "$BT/aapt2" compile --dir res -o build/res.zip
-"$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -R build/res.zip \
+"$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml --auto-add-overlay -R build/res.zip \
   --min-sdk-version 29 --target-sdk-version 34 \
   --version-code 32 --version-name 2.10.3 \
   -o build/base.apk

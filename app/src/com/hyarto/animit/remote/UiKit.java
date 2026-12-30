@@ -1,5 +1,10 @@
 package com.hyarto.animit.remote;
 
+import android.animation.Animator;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.StateListAnimator;
+import android.animation.TimeInterpolator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -8,7 +13,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -74,23 +78,23 @@ final class UiKit {
         return x;
     }
 
+    /**
+     * Press-to-shrink feedback. A StateListAnimator follows the framework's pressed state, so it
+     * waits out the tap timeout inside scrollers and always releases (no touch listener needed).
+     */
     void pressable(View v) {
-        v.setOnTouchListener((x, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    x.animate().cancel();
-                    x.animate().scaleX(0.95f).scaleY(0.95f).setDuration(60).setInterpolator(EASE_OUT).start();
-                    break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    x.animate().cancel();
-                    x.animate().scaleX(1f).scaleY(1f).setDuration(145).setInterpolator(SPRING_POP).start();
-                    break;
-                default:
-                    break;
-            }
-            return false;
-        });
+        StateListAnimator sla = new StateListAnimator();
+        sla.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, scaleTo(0.95f, 90, EASE_OUT));
+        sla.addState(new int[]{}, scaleTo(1f, 200, SPRING_POP));
+        v.setStateListAnimator(sla);
+    }
+
+    private static Animator scaleTo(float s, long ms, TimeInterpolator curve) {
+        ObjectAnimator a = ObjectAnimator.ofPropertyValuesHolder((Object) null,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, s), PropertyValuesHolder.ofFloat(View.SCALE_Y, s));
+        a.setDuration(ms);
+        a.setInterpolator(curve);
+        return a;
     }
 
     TextView pill(String text, int bg, int fg, Runnable onClick) {

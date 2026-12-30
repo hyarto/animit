@@ -24,3 +24,5 @@ Cross-session memory. Read this and `TODO.md` first; update both as you go.
 ## UI conventions
 - Palette, easing curves, factories: `UiKit`. Use them; don't add new one-off curves.
 - Press feedback: `UiKit.pressable(v)` (StateListAnimator; don't use touch listeners).
+- Bottom sheets: wrap content in `SheetLayer` (drag-to-dismiss, scrim, `setScroller`).
+- Activity transitions / window background: `res/values/styles.xml` (aapt2 needs `--auto-add-overlay`).

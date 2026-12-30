@@ -7,9 +7,9 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Off-device screenshot harness (`tools/snapshot/run.sh`)
 
 ## 1. Foundations
-- [ ] pressable: no shrink flicker while scrolling, never stuck
-- [ ] GradientBar / PulseDot: stop needless per-frame redraws; 0% draws nothing
-- [ ] Shared bottom sheet: slide, grabber, drag-to-dismiss, reversible
+- [x] pressable: no shrink flicker while scrolling, never stuck
+- [x] GradientBar / PulseDot: stop needless per-frame redraws; 0% draws nothing
+- [x] Shared bottom sheet: slide, grabber, drag-to-dismiss, reversible
 
 ## 2. Feed
 - [ ] Shimmer placeholder per cell (shared drawable = wrong bounds)
@@ -26,7 +26,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 ## 4. Story / Wishlist / SR
 - [ ] Theater: full rebuild on each store change flickers
 - [ ] Reader: panel transitions, subtitle/finale motion
-- [ ] Activity open/close transitions
+- [x] Activity open/close transitions
 - [ ] Wishlist / SR Lab list motion and consistency
 
 ## Log

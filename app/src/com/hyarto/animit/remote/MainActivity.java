@@ -662,7 +662,7 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         } else if (failCnt > 0) {
             statusDot.set(UiKit.WARN_ORANGE, true, 1600);
         } else if (app.remoteOnline) {
-            statusDot.set(UiKit.OK_GREEN, true, 2200);
+            statusDot.set(UiKit.OK_GREEN, false, 2200);
         } else {
             statusDot.set(UiKit.ERR_RED, false, 1600);
         }

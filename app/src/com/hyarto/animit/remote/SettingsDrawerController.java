@@ -45,7 +45,7 @@ final class SettingsDrawerController {
     private final Handler ui;
     private final Host host;
 
-    private FrameLayout settingsLayer;
+    private SheetLayer settingsLayer;
     private LinearLayout settingsSheet;
     private GradientBar cacheBar;
     private TextView cacheLabel, workerBtn, prefBtn, autoSaveBtn, autoSrBtn, localFallbackBtn, preferLocalBtn, localModelTv, powerStatusTv, bgKeepAliveBtn;
@@ -72,16 +72,10 @@ final class SettingsDrawerController {
     }
 
     View buildView() {
-        settingsLayer = new FrameLayout(ctx);
-        settingsLayer.setBackgroundColor(0xBB000000);
-        settingsLayer.setVisibility(View.GONE);
-        settingsLayer.setOnClickListener(v -> close());
-
         settingsSheet = new LinearLayout(ctx);
         settingsSheet.setOrientation(LinearLayout.VERTICAL);
         settingsSheet.setBackground(uiKit.rounded(UiKit.SURFACE, 18));
         settingsSheet.setPadding(uiKit.dp(18), uiKit.dp(16), uiKit.dp(18), uiKit.dp(22));
-        settingsSheet.setOnClickListener(v -> {});
 
         LinearLayout top = new LinearLayout(ctx);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -107,24 +101,17 @@ final class SettingsDrawerController {
         settingsSheet.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        slp.leftMargin = uiKit.dp(8);
-        slp.rightMargin = uiKit.dp(8);
-        slp.bottomMargin = uiKit.dp(8);
-        settingsLayer.addView(settingsSheet, slp);
+        settingsLayer = new SheetLayer(ctx, uiKit, settingsSheet);
+        settingsLayer.setScroller(scroll);
         return settingsLayer;
     }
 
     boolean isVisible() {
-        return settingsLayer != null && settingsLayer.getVisibility() == View.VISIBLE;
+        return settingsLayer != null && settingsLayer.isOpenOrClosing();
     }
 
     void open() {
-        settingsLayer.animate().cancel();
-        settingsSheet.animate().cancel();
-        settingsLayer.setAlpha(0f);
-        settingsLayer.setVisibility(View.VISIBLE);
+        settingsLayer.show();
         refreshUi();
         updateHapticButtons();
         updatePrefButton();
@@ -134,19 +121,11 @@ final class SettingsDrawerController {
                 updatePrefButton();
             }
         }));
-        settingsSheet.setTranslationY(uiKit.dp(44));
-        settingsSheet.setAlpha(0.6f);
-        settingsLayer.animate().alpha(1f).setDuration(140).setInterpolator(UiKit.EASE_OUT).start();
-        settingsSheet.animate().translationY(0f).alpha(1f).setDuration(165)
-                .setInterpolator(UiKit.EASE_OUT).withLayer().start();
     }
 
     void close() {
         if (!isVisible()) return;
-        settingsSheet.animate().translationY(uiKit.dp(36)).alpha(0f).setDuration(125)
-                .setInterpolator(UiKit.EASE_IN).withLayer().start();
-        settingsLayer.animate().alpha(0f).setDuration(135).setInterpolator(UiKit.EASE_IN)
-                .withEndAction(() -> settingsLayer.setVisibility(View.GONE)).start();
+        settingsLayer.dismiss();
     }
 
     void refreshUi() {
@@ -205,6 +184,7 @@ final class SettingsDrawerController {
         cacheLabel = uiKit.tv("", 12.5f, UiKit.TEXT);
         body.addView(cacheLabel);
         cacheBar = new GradientBar(ctx);
+        cacheBar.disableShine();
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, uiKit.dp(8));
         blp.topMargin = uiKit.dp(6);

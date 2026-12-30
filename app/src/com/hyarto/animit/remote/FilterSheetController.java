@@ -34,7 +34,7 @@ final class FilterSheetController {
     private final UiKit uiKit;
     private final Host host;
 
-    private FrameLayout layer;
+    private SheetLayer layer;
     private LinearLayout sheet;
     private EditText kwInput;
     private TextView matchCountTv;
@@ -51,16 +51,10 @@ final class FilterSheetController {
     }
 
     View buildView() {
-        layer = new FrameLayout(ctx);
-        layer.setBackgroundColor(0xBB000000);
-        layer.setVisibility(View.GONE);
-        layer.setOnClickListener(v -> close());
-
         sheet = new LinearLayout(ctx);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setBackground(uiKit.rounded(UiKit.SURFACE, 18));
         sheet.setPadding(uiKit.dp(18), uiKit.dp(16), uiKit.dp(18), uiKit.dp(20));
-        sheet.setOnClickListener(v -> {});
 
         // Header
         LinearLayout top = new LinearLayout(ctx);
@@ -181,17 +175,13 @@ final class FilterSheetController {
         sheet.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        slp.leftMargin = uiKit.dp(8);
-        slp.rightMargin = uiKit.dp(8);
-        slp.bottomMargin = uiKit.dp(8);
-        layer.addView(sheet, slp);
+        layer = new SheetLayer(ctx, uiKit, sheet);
+        layer.setScroller(scroll);
         return layer;
     }
 
     boolean isVisible() {
-        return layer != null && layer.getVisibility() == View.VISIBLE;
+        return layer != null && layer.isOpenOrClosing();
     }
 
     void open() {
@@ -202,24 +192,13 @@ final class FilterSheetController {
         kwInput.setSelection(cur.keyword.length());
         refreshDraftUi();
 
-        layer.animate().cancel();
-        sheet.animate().cancel();
-        layer.setAlpha(0f);
-        layer.setVisibility(View.VISIBLE);
-        sheet.setTranslationY(uiKit.dp(40));
-        sheet.setAlpha(0.6f);
-        layer.animate().alpha(1f).setDuration(135).setInterpolator(UiKit.EASE_OUT).start();
-        sheet.animate().translationY(0f).alpha(1f).setDuration(160)
-                .setInterpolator(UiKit.EASE_OUT).withLayer().start();
+        layer.show();
     }
 
     void close() {
         if (!isVisible()) return;
         hideKeyboard();
-        sheet.animate().translationY(uiKit.dp(32)).alpha(0f).setDuration(120)
-                .setInterpolator(UiKit.EASE_IN).withLayer().start();
-        layer.animate().alpha(0f).setDuration(130).setInterpolator(UiKit.EASE_IN)
-                .withEndAction(() -> layer.setVisibility(View.GONE)).start();
+        layer.dismiss();
     }
 
     private void applyAndClose() {

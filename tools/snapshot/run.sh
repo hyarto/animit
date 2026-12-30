@@ -19,7 +19,7 @@ if [ ! -f "$DEPS/.ok" ]; then
 fi
 O=$(mktemp -d); trap 'rm -rf $O' EXIT
 "$BT/aapt2" compile --dir "$APP/res" -o "$O/res.zip"
-"$BT/aapt2" link -I "$AJ" --manifest "$APP/AndroidManifest.xml" -R "$O/res.zip" --min-sdk-version 29 --target-sdk-version 34 -o "$O/res.apk"
+"$BT/aapt2" link -I "$AJ" --manifest "$APP/AndroidManifest.xml" --auto-add-overlay -R "$O/res.zip" --min-sdk-version 29 --target-sdk-version 34 -o "$O/res.apk"
 mkdir -p "$O/c/com/android/tools"
 printf 'android_merged_manifest=%s\nandroid_resource_apk=%s\nandroid_custom_package=com.hyarto.animit.remote\n' \
   "$APP/AndroidManifest.xml" "$O/res.apk" > "$O/c/com/android/tools/test_config.properties"
