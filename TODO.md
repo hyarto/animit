@@ -31,7 +31,7 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 
 ## UI step 2 (bottom nav)
 - [x] Fix: new content only pulled while MainActivity resumed (ticker now in `AnimitApp.ForegroundTracker`)
-- [ ] Bottom navigation shell: 图流 / 收藏 / 沙龙 / 实验室 / 设置 (Theater + SR Lab become pages)
+- [x] Bottom navigation shell (`BottomNav`, `Page`, `Icons`): Theater + SR Lab are pages; feed list stashed while 收藏 is open; back → 图流
 - [ ] Settings as its own page, one visual style
 - [ ] Unify multi-coloured chips; update snapshot harness
 

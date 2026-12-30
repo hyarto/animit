@@ -35,12 +35,12 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Dedicated Activity for Lyra Thinking Salon & Story Theater shelf.
+ * Bottom-nav page for Lyra Thinking Salon & Story Theater shelf.
  * Clean editorial gallery UI with auto-downloaded offline bundles, filter tabs,
  * Hero Spotlight card for the next unwatched episode, and star-protected cache cleanup.
  */
-public final class StoryTheaterActivity extends Activity implements StoryStore.Listener {
-    private static final int BG_DEEP = 0xFF09090f;
+final class TheaterPage extends Page implements StoryStore.Listener {
+    private static final int BG_DEEP = UiKit.BG;
     private static final int CARD_GLASS = 0xFF13131d;
     private static final int CARD_GLASS2 = 0xFF1b1b29;
     private static final int BORDER_SUBTLE = 0x24FFFFFF;
@@ -53,11 +53,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     private static final int FILTER_STARRED = 2;
     private static final int FILTER_OFFLINE = 3;
 
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private AnimitApp app;
-    private StoryStore storyStore;
-    private Haptics haptics;
-    private UiKit uiKit;
+    private final StoryStore storyStore;
 
     private String selectedPresetId = "lyra_philosophy";
     private int selectedPanels = 5;
@@ -92,36 +88,29 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         }
     };
 
-    @Override protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        app = (AnimitApp) getApplication();
+    TheaterPage(Activity act, UiKit uiKit, Haptics haptics) {
+        super(act, uiKit, haptics);
         storyStore = app.storyStore;
-        haptics = new Haptics(this);
-        haptics.setLevel(app.prefs.getHapticLevel());
-        uiKit = new UiKit(this, haptics);
-
-        getWindow().setStatusBarColor(BG_DEEP);
-        getWindow().setNavigationBarColor(BG_DEEP);
-
-        setContentView(buildUi());
-        renderAll();
     }
 
-    @Override protected void onStart() {
-        super.onStart();
+    @Override protected View build() {
+        View v = buildUi();
+        renderAll();
+        return v;
+    }
+
+    @Override void onShow() {
         storyStore.addListener(this);
         storyStore.refreshEpisodes();
-        renderAll();
+        onStoryStoreChanged();
     }
 
-    @Override protected void onStop() {
-        super.onStop();
+    @Override void onHide() {
         storyStore.removeListener(this);
         ui.removeCallbacks(pollTick);
     }
 
-    @Override public void onConfigurationChanged(android.content.res.Configuration cfg) {
-        super.onConfigurationChanged(cfg);
+    @Override void onConfigChanged() {
         ui.post(this::renderAll); // fold / rotate: card sizes depend on the window width
     }
 
@@ -155,27 +144,19 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     }
 
     private View buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        FrameLayout root = new FrameLayout(act);
         root.setBackgroundColor(BG_DEEP);
 
-        ScrollView sv = new ScrollView(this);
+        ScrollView sv = new ScrollView(act);
         sv.setFillViewport(true);
-        LinearLayout col = new LinearLayout(this);
+        LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(uiKit.dp(14), uiKit.dp(14), uiKit.dp(14), uiKit.dp(36));
 
         // Editorial top navigation bar (Row 1: Back + Single-line Title + Compact Actions)
-        LinearLayout topBar = new LinearLayout(this);
+        LinearLayout topBar = new LinearLayout(act);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(0, 0, 0, uiKit.dp(6));
-
-        TextView backBtn = glassIconBtn("‹", CARD_GLASS2, Color.WHITE, this::finish);
-        backBtn.setTextSize(17f);
-        backBtn.setPadding(uiKit.dp(12), uiKit.dp(4), uiKit.dp(12), uiKit.dp(5));
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bLp.rightMargin = uiKit.dp(9);
-        topBar.addView(backBtn, bLp);
 
         TextView hdr = uiKit.tv("Lyra 思维沙龙", 18.5f, Color.WHITE);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
@@ -186,7 +167,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         hdrLp.rightMargin = uiKit.dp(6);
         topBar.addView(hdr, hdrLp);
 
-        TextView wishBtn = glassIconBtn("✨ 许愿", 0xFF2c2112, GOLD, () -> WishlistActivity.open(this));
+        TextView wishBtn = glassIconBtn("✨ 许愿", 0xFF2c2112, GOLD, () -> WishlistActivity.open(act));
         wishBtn.setTextSize(11.5f);
         wishBtn.setPadding(uiKit.dp(10), uiKit.dp(6), uiKit.dp(10), uiKit.dp(6));
         LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
@@ -215,7 +196,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         col.addView(topBar);
 
         // Row 2: Full-width live status strip + right-aligned Clear Watched pill (zero title crowding)
-        LinearLayout subRow = new LinearLayout(this);
+        LinearLayout subRow = new LinearLayout(act);
         subRow.setGravity(Gravity.CENTER_VERTICAL);
         subRow.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(12));
 
@@ -234,10 +215,10 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         col.addView(subRow);
 
         // Filter pills row
-        HorizontalScrollView fScroll = new HorizontalScrollView(this);
+        HorizontalScrollView fScroll = new HorizontalScrollView(act);
         fScroll.setHorizontalScrollBarEnabled(false);
         uiKit.fadeEdges(fScroll);
-        LinearLayout filterRow = new LinearLayout(this);
+        LinearLayout filterRow = new LinearLayout(act);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] fLabels = new String[]{"全部", "未看", "★ 珍藏", "离线"};
         for (int i = 0; i < 4; i++) {
@@ -270,7 +251,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         col.addView(composerCard, compLp);
 
         // Hero Spotlight slot
-        heroSlot = new FrameLayout(this);
+        heroSlot = new FrameLayout(act);
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hLp.bottomMargin = uiKit.dp(14);
@@ -281,7 +262,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         gridSectionTitle.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(9));
         col.addView(gridSectionTitle);
 
-        episodeGrid = new LinearLayout(this);
+        episodeGrid = new LinearLayout(act);
         episodeGrid.setOrientation(LinearLayout.VERTICAL);
         episodeGrid.setLayoutAnimation(uiKit.staggerIn());
         col.addView(episodeGrid);
@@ -298,7 +279,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     }
 
     private LinearLayout buildComposerCard() {
-        LinearLayout composer = new LinearLayout(this);
+        LinearLayout composer = new LinearLayout(act);
         composer.setOrientation(LinearLayout.VERTICAL);
         composer.setBackground(glassBox(CARD_GLASS, BORDER_SUBTLE, 18));
         composer.setPadding(uiKit.dp(13), uiKit.dp(12), uiKit.dp(13), uiKit.dp(12));
@@ -307,15 +288,15 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         pLbl.setPadding(uiKit.dp(2), 0, 0, uiKit.dp(8));
         composer.addView(pLbl);
 
-        HorizontalScrollView pScroll = new HorizontalScrollView(this);
+        HorizontalScrollView pScroll = new HorizontalScrollView(act);
         pScroll.setHorizontalScrollBarEnabled(false);
-        presetRow = new LinearLayout(this);
+        presetRow = new LinearLayout(act);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
         pScroll.addView(presetRow);
         composer.addView(pScroll);
         rebuildPresetChips();
 
-        themeInput = new EditText(this);
+        themeInput = new EditText(act);
         themeInput.setHint("写一句主题或情景（留空则按预设发挥）");
         themeInput.setHintTextColor(0xFF6e6e85);
         themeInput.setTextColor(UiKit.TEXT);
@@ -329,7 +310,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         inpLp.topMargin = uiKit.dp(10);
         composer.addView(themeInput, inpLp);
 
-        LinearLayout actRow = new LinearLayout(this);
+        LinearLayout actRow = new LinearLayout(act);
         actRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -340,7 +321,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             panelCountChip.setText("🎞 " + selectedPanels + " 格");
         });
         actRow.addView(panelCountChip);
-        actRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        actRow.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
         createBtn = uiKit.pill("✨ 开拍一集", UiKit.ACCENT, Color.WHITE, this::submitCreateEpisode);
         createBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -381,7 +362,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         creating = true;
         createBtn.setText("排期中…");
         try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null && themeInput != null) imm.hideSoftInputFromWindow(themeInput.getWindowToken(), 0);
         } catch (Throwable ignored) {}
         String theme = themeInput != null ? themeInput.getText().toString().trim() : "";
@@ -389,7 +370,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             creating = false;
             createBtn.setText("✨ 开拍一集");
             if (err != null) {
-                Toast.makeText(this, "开拍失败: " + err, Toast.LENGTH_LONG).show();
+                Toast.makeText(act, "开拍失败: " + err, Toast.LENGTH_LONG).show();
                 return;
             }
             if (themeInput != null) themeInput.setText("");
@@ -397,7 +378,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             composerCard.setVisibility(View.GONE);
             composeToggleBtn.setText("＋");
             haptics.confirmDone();
-            Toast.makeText(this, "🎬 已开拍，成片后会自动离线下载", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "🎬 已开拍，成片后会自动离线下载", Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -494,7 +475,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         // Store callbacks arrive often (downloads, polling); only rebuild when something visible changed.
         String viewKey = activeFilter + "/" + storyStore.isSortOldestFirst();
-        StringBuilder sig = new StringBuilder(viewKey).append(getResources().getDisplayMetrics().widthPixels);
+        StringBuilder sig = new StringBuilder(viewKey).append(act.getResources().getDisplayMetrics().widthPixels);
         for (StoryStore.EpisodeData ep : filtered) {
             sig.append('|').append(ep.id).append(ep.status).append(ep.title).append(ep.summary)
                     .append(ep.coverUrl).append(ep.author).append(ep.kind)
@@ -566,13 +547,13 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         gridSectionTitle.setText(activeFilter == FILTER_STARRED ? "★ 我的珍藏（永久保留本地）"
                 : (activeFilter == FILTER_UNWATCHED ? "待看队列" : "剧场书架"));
 
-        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenW = act.getResources().getDisplayMetrics().widthPixels;
         int gap = uiKit.dp(11);
         int cardW = (screenW - uiKit.dp(28) - gap) / 2;
         int cardH = Math.round(cardW * 1.54f);
 
         for (int i = 0; i < gridList.size(); i += 2) {
-            LinearLayout row = new LinearLayout(this);
+            LinearLayout row = new LinearLayout(act);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -589,7 +570,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
                 rcp.leftMargin = gap / 2;
                 row.addView(right, rcp);
             } else {
-                View blank = new View(this);
+                View blank = new View(act);
                 LinearLayout.LayoutParams rcp = new LinearLayout.LayoutParams(0, cardH, 1);
                 rcp.leftMargin = gap / 2;
                 row.addView(blank, rcp);
@@ -600,36 +581,36 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
     private View buildHeroCard(StoryStore.EpisodeData ep) {
         int heroH = uiKit.dp(198);
-        FrameLayout card = new FrameLayout(this);
+        FrameLayout card = new FrameLayout(act);
         card.setBackgroundColor(CARD_GLASS);
         uiKit.roundClip(card, 20);
         uiKit.pressable(card);
 
-        ImageView bg = new ImageView(this);
+        ImageView bg = new ImageView(act);
         bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
         bg.setBackgroundColor(0xFF171724);
         card.addView(bg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
         bindCoverImage(ep, bg, 720);
 
-        View scrimH = new View(this);
+        View scrimH = new View(act);
         scrimH.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{0xEC090910, 0xBF0d0d18, 0x330d0d18}));
         card.addView(scrimH, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
-        View scrimV = new View(this);
+        View scrimV = new View(act);
         scrimV.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x22090910, 0x00090910, 0xE8090910}));
         card.addView(scrimV, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
-        View border = new View(this);
+        View border = new View(act);
         border.setBackground(glassBox(Color.TRANSPARENT, BORDER_BRIGHT, 20));
         card.addView(border, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
-        LinearLayout content = new LinearLayout(this);
+        LinearLayout content = new LinearLayout(act);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(uiKit.dp(16), uiKit.dp(14), uiKit.dp(16), uiKit.dp(14));
 
-        LinearLayout topRow = new LinearLayout(this);
+        LinearLayout topRow = new LinearLayout(act);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         boolean cached = storyStore.isBundleCached(ep.id);
         boolean dl = storyStore.isDownloading(ep.id);
@@ -640,7 +621,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         upNext.setBackground(uiKit.gradient(12, GOLD, 0xFFf472b6));
         topRow.addView(upNext);
 
-        topRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        topRow.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
         String stateTxt = dl ? "⬇ 缓存中…" : (cached ? "✓ 离线秒开" : "☁ 点击播放");
         TextView stPill = uiKit.tv(stateTxt, 10.5f, cached ? UiKit.OK_GREEN : (dl ? UiKit.WARN_AMBER : Color.WHITE));
@@ -649,7 +630,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         topRow.addView(stPill);
         content.addView(topRow);
 
-        content.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        content.addView(new View(act), new LinearLayout.LayoutParams(1, 0, 1));
 
         TextView titleTv = uiKit.tv(ep.title, 18.5f, Color.WHITE);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -666,7 +647,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             content.addView(sumTv);
         }
 
-        LinearLayout ctaRow = new LinearLayout(this);
+        LinearLayout ctaRow = new LinearLayout(act);
         ctaRow.setGravity(Gravity.CENTER_VERTICAL);
         ctaRow.setPadding(0, uiKit.dp(10), 0, 0);
 
@@ -689,7 +670,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         card.setOnClickListener(v -> {
             haptics.tick(v);
-            StoryReaderActivity.open(this, ep.id);
+            StoryReaderActivity.open(act, ep.id);
         });
         card.setOnLongClickListener(v -> {
             haptics.tick(v);
@@ -700,12 +681,12 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     }
 
     private View buildEpisodeCard(StoryStore.EpisodeData ep, int cardW, int cardH) {
-        FrameLayout card = new FrameLayout(this);
+        FrameLayout card = new FrameLayout(act);
         card.setBackgroundColor(CARD_GLASS);
         uiKit.roundClip(card, 18);
         uiKit.pressable(card);
 
-        ImageView cover = new ImageView(this);
+        ImageView cover = new ImageView(act);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         cover.setBackgroundColor(0xFF171724);
         card.addView(cover, new FrameLayout.LayoutParams(
@@ -719,19 +700,19 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        View scrim = new View(this);
+        View scrim = new View(act);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x00000000, 0x44090910, 0xCC090910, 0xF5090910}));
         card.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (cardH * 0.62f), Gravity.BOTTOM));
 
         boolean starred = storyStore.isStarred(ep.id);
-        View border = new View(this);
+        View border = new View(act);
         border.setBackground(glassBox(Color.TRANSPARENT, starred ? 0x66F6C177 : BORDER_SUBTLE, 18));
         card.addView(border, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout topBadges = new LinearLayout(this);
+        LinearLayout topBadges = new LinearLayout(act);
         topBadges.setOrientation(LinearLayout.HORIZONTAL);
         topBadges.setGravity(Gravity.CENTER_VERTICAL);
         topBadges.setPadding(uiKit.dp(8), uiKit.dp(8), uiKit.dp(8), 0);
@@ -746,7 +727,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
                 : glassBox(0xB8141422, BORDER_SUBTLE, 10));
         topBadges.addView(kindBadge);
 
-        topBadges.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        topBadges.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
 
         boolean cached = storyStore.isBundleCached(ep.id);
         boolean watched = storyStore.isWatched(ep.id);
@@ -783,7 +764,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         card.addView(topBadges, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        LinearLayout info = new LinearLayout(this);
+        LinearLayout info = new LinearLayout(act);
         info.setOrientation(LinearLayout.VERTICAL);
         info.setPadding(uiKit.dp(11), uiKit.dp(6), uiKit.dp(11), uiKit.dp(11));
 
@@ -824,7 +805,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         card.setOnClickListener(v -> {
             haptics.tick(v);
-            StoryReaderActivity.open(this, ep.id);
+            StoryReaderActivity.open(act, ep.id);
         });
         card.setOnLongClickListener(v -> {
             haptics.tick(v);
@@ -838,7 +819,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         File localCover = new File(storyStore.bundleDirFor(ep.id), "panel_01.webp");
         final boolean[] immediate = {true}; // memory-cache hits call back synchronously: no fade
         StoryStore.BitmapCallback show = bmp -> {
-            if (isFinishing() || bmp == null) return;
+            if (act.isDestroyed() || bmp == null) return;
             iv.setImageBitmap(bmp);
             if (!immediate[0]) {
                 iv.setImageAlpha(0);
@@ -862,12 +843,12 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             StoryStore.ClearResult r = storyStore.clearWatchedNonStarred();
             haptics.confirmDone();
             String starNote = r.protectedStarCount > 0 ? (" · 已保护 " + r.protectedStarCount + " 集★珍藏") : "";
-            Toast.makeText(this, String.format(Locale.US, "已清理 %d 集已看缓存 (释放 %.1f MB)%s",
+            Toast.makeText(act, String.format(Locale.US, "已清理 %d 集已看缓存 (释放 %.1f MB)%s",
                     r.clearedCount, r.freedBytes / 1048576.0, starNote), Toast.LENGTH_LONG).show();
             return;
         }
         if (cs.clearableUnstarredCount == 0) {
-            Toast.makeText(this, cs.protectedStarCount > 0
+            Toast.makeText(act, cs.protectedStarCount > 0
                     ? ("暂无可清理的非收藏缓存（" + cs.protectedStarCount + " 集★珍藏已受保护）")
                     : "手机本地暂无待清理缓存", Toast.LENGTH_SHORT).show();
             return;
@@ -876,13 +857,13 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
                 "当前暂无已看非收藏缓存；是否清理其余 %d 集未看缓存（共 %.1f MB）？%s",
                 cs.clearableUnstarredCount, cs.clearableUnstarredBytes / 1048576.0,
                 cs.protectedStarCount > 0 ? ("\n\n★ 已收藏的 " + cs.protectedStarCount + " 集珍藏剧集将继续永久保留在本地。") : "");
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(act)
                 .setTitle("清理非收藏剧场缓存")
                 .setMessage(msg)
                 .setPositiveButton("清理非收藏", (dlg, w) -> {
                     storyStore.clearAllNonStarred();
                     haptics.confirmDone();
-                    Toast.makeText(this, "已清理非收藏缓存", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, "已清理非收藏缓存", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -898,7 +879,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         acts.add(() -> {
             haptics.markSwitch(null, !starred);
             storyStore.toggleStar(ep, !starred);
-            Toast.makeText(this, !starred ? "★ 已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, !starred ? "★ 已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
         });
 
         if (cached && !starred) {
@@ -907,13 +888,13 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
             acts.add(() -> {
                 storyStore.clearSingleNonStarred(ep.id);
                 haptics.confirmDone();
-                Toast.makeText(this, "已清理本集手机缓存", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, "已清理本集手机缓存", Toast.LENGTH_SHORT).show();
             });
         } else if (!cached && !ep.isActive() && !TextUtils.isEmpty(ep.bundleUrl)) {
             opts.add("⬇ 立即下载离线 Bundle");
             acts.add(() -> {
                 storyStore.forceDownloadBundle(ep.id, ep.bundleUrl, null);
-                Toast.makeText(this, "已加入后台离线下载队列", Toast.LENGTH_SHORT).show();
+                Toast.makeText(act, "已加入后台离线下载队列", Toast.LENGTH_SHORT).show();
             });
         }
 
@@ -924,10 +905,10 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         opts.add("🗑 从服务器彻底删除");
         acts.add(() -> storyStore.deleteEpisodeAsync(ep.id,
-                () -> Toast.makeText(this, "已删除剧集", Toast.LENGTH_SHORT).show(),
-                (x, err) -> Toast.makeText(this, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
+                () -> Toast.makeText(act, "已删除剧集", Toast.LENGTH_SHORT).show(),
+                (x, err) -> Toast.makeText(act, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
 
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(act)
                 .setTitle(ep.title)
                 .setItems(opts.toArray(new String[0]), (d, which) -> acts.get(which).run())
                 .show();

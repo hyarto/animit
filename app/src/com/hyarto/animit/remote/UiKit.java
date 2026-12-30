@@ -39,6 +39,8 @@ final class UiKit {
     static final int WARN_AMBER = 0xFFffc14d;
     static final int WARN_ORANGE = 0xFFfb923c;
     static final int ERR_RED = 0xFFff5c5c;
+    static final int ACCENT_TINT = 0x2Eff6fa5;
+    static final int HAIRLINE = 0x14FFFFFF;
 
     static final PathInterpolator EASE_OUT = new PathInterpolator(0.2f, 1f, 0.32f, 1f);
     static final PathInterpolator EASE_IN = new PathInterpolator(0.4f, 0f, 1f, 1f);
@@ -162,6 +164,14 @@ final class UiKit {
         }
         pressable(x);
         return x;
+    }
+
+    /** The one toggle-chip look: neutral when off, accent tint + accent border when on. */
+    void chipState(TextView chip, boolean on) {
+        GradientDrawable d = rounded(on ? ACCENT_TINT : SURFACE2, 20);
+        if (on) d.setStroke(dp(1), ACCENT);
+        chip.setBackground(ripple(d, 20));
+        chip.setTextColor(on ? ACCENT : TEXT);
     }
 
     void addChip(LinearLayout parent, View chip) {

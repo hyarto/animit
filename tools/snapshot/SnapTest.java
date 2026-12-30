@@ -148,6 +148,7 @@ public class SnapTest {
     static void click(Activity a, String text) throws Exception {
         View v = find(a.getWindow().getDecorView(), text);
         if (v == null) { System.out.println("NOT FOUND " + text); return; }
+        while (!v.hasOnClickListeners() && v.getParent() instanceof View) v = (View) v.getParent();
         v.performClick();
         settle(700);
     }
@@ -172,9 +173,7 @@ public class SnapTest {
             settle(900); shot(m, "04_viewer");
             gestures(m, list);
         }
-        StoryTheaterActivity t = launch(StoryTheaterActivity.class, null);
-        shot(t, "05_theater");
-        click(t, "＋"); shot(t, "06_composer");
+        tabs(m);
         StoryReaderActivity r = launch(StoryReaderActivity.class,
                 new android.content.Intent().putExtra(StoryReaderActivity.EXTRA_EPISODE_ID, "ep0"));
         shot(r, "07_reader");
@@ -191,7 +190,25 @@ public class SnapTest {
         for (int i = 0; i < 4; i++) click(r, "下一格");
         shot(r, "08_finale");
         shot(launch(WishlistActivity.class, null), "09_wishlist");
-        shot(launch(SrLabActivity.class, null), "10_srlab");
+    }
+
+    /** Bottom navigation: every destination renders, and the feed keeps its content and position. */
+    static void tabs(MainActivity m) throws Exception {
+        View root = m.getWindow().getDecorView();
+        m.onBackPressed(); // leave the viewer if the gesture run left it open
+        settle(600);
+        ViewGroup list = findList(root);
+        int rows = ((android.widget.ListView) list).getAdapter().getCount();
+        click(m, "收藏");
+        shot(m, "11_marked");
+        check(findAny(root, "收藏 · "), "marked tab shows favourites");
+        click(m, "图流");
+        check(((android.widget.ListView) list).getAdapter().getCount() == rows, "feed survives a visit to marked");
+        click(m, "沙龙"); shot(m, "05_theater");
+        click(m, "＋"); shot(m, "06_composer");
+        click(m, "实验室"); shot(m, "10_srlab");
+        m.onBackPressed(); settle(600);
+        check(findAny(root, "Animit Remote"), "back returns to the feed tab");
     }
 
     /** Drives real touch events through the Activity: swipe, interrupted swipe, drag-dismiss. */
