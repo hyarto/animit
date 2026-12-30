@@ -16,6 +16,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.AnimationSet;
+import android.view.animation.LayoutAnimationController;
+import android.view.animation.TranslateAnimation;
+import android.widget.FrameLayout;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
@@ -95,6 +100,48 @@ final class UiKit {
         a.setDuration(ms);
         a.setInterpolator(curve);
         return a;
+    }
+
+    /** Pops a heart in the middle of host, then lets it drift up and fade. */
+    void heartBurst(FrameLayout host, float sp) {
+        View old = host.findViewWithTag("heartBurst");
+        if (old != null) host.removeView(old);
+        TextView pop = tv("\u2665", sp, ACCENT);
+        pop.setTag("heartBurst");
+        pop.setShadowLayer(dp(10), 0, dp(2), 0x66000000);
+        host.addView(pop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        pop.setScaleX(0.2f);
+        pop.setScaleY(0.2f);
+        pop.animate().scaleX(1.25f).scaleY(1.25f).setDuration(260).setInterpolator(SPRING_POP)
+                .withEndAction(() -> pop.animate().alpha(0f).translationY(-dp(36)).scaleX(0.9f).scaleY(0.9f)
+                        .setStartDelay(120).setDuration(280).setInterpolator(EASE_IN)
+                        .withEndAction(() -> host.removeView(pop)).start())
+                .start();
+    }
+
+    /** Entrance for a single view: fades in while rising a few dp. */
+    void fadeUp(View v) {
+        v.animate().cancel();
+        v.setAlpha(0f);
+        v.setTranslationY(dp(14));
+        v.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(EASE_OUT).start();
+    }
+
+    /** Short staggered fade-up for the children of a list/column on their first layout. */
+    LayoutAnimationController staggerIn() {
+        AnimationSet set = new AnimationSet(true);
+        set.addAnimation(new AlphaAnimation(0f, 1f));
+        set.addAnimation(new TranslateAnimation(0, 0, dp(22), 0));
+        set.setDuration(280);
+        set.setInterpolator(EASE_OUT);
+        return new LayoutAnimationController(set, 0.14f);
+    }
+
+    /** Soft edges on a horizontal chip scroller, so cut-off chips read as "scroll for more". */
+    void fadeEdges(View scroller) {
+        scroller.setHorizontalFadingEdgeEnabled(true);
+        scroller.setFadingEdgeLength(dp(28));
     }
 
     TextView pill(String text, int bg, int fg, Runnable onClick) {

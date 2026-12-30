@@ -28,6 +28,7 @@ final class FeedAdapter extends BaseAdapter {
 
     static final class CellHolder {
         ImageView iv;
+        Drawable shimmer;
         TextView heart;
         FeedItem item;
         int itemIndex = -1;
@@ -38,7 +39,6 @@ final class FeedAdapter extends BaseAdapter {
     private final FeedStore store;
     private final ExecutorService decodePool;
     private final Handler ui;
-    private final Drawable placeholder;
     private final Callbacks callbacks;
 
     private List<FeedItem> items = new ArrayList<>();
@@ -47,13 +47,12 @@ final class FeedAdapter extends BaseAdapter {
     private int lastTileW = 360;
 
     FeedAdapter(Context ctx, UiKit uiKit, FeedStore store, ExecutorService decodePool,
-                Handler ui, Drawable placeholder, Callbacks callbacks) {
+                Handler ui, Callbacks callbacks) {
         this.ctx = ctx;
         this.uiKit = uiKit;
         this.store = store;
         this.decodePool = decodePool;
         this.ui = ui;
-        this.placeholder = placeholder;
         this.callbacks = callbacks;
     }
 
@@ -153,6 +152,7 @@ final class FeedAdapter extends BaseAdapter {
 
                 CellHolder holder = new CellHolder();
                 holder.iv = iv;
+                holder.shimmer = new ShimmerDrawable();
                 holder.heart = heart;
                 cell.setTag(holder);
                 uiKit.pressable(cell);
@@ -209,38 +209,32 @@ final class FeedAdapter extends BaseAdapter {
                 if (cached != null && !cached.isRecycled()) {
                     iv.setImageBitmap(cached);
                     iv.setAlpha(1f);
-                    iv.setScaleX(1f);
-                    iv.setScaleY(1f);
                 } else if (store.hasLocalFile(it)) {
-                    iv.setImageDrawable(placeholder);
+                    iv.setImageDrawable(holder.shimmer);
                     iv.setAlpha(1f);
-                    iv.setScaleX(1f);
-                    iv.setScaleY(1f);
                     decodePool.execute(() -> {
                         if (!bindKey.equals(iv.getTag())) return;
                         Bitmap bmp = store.decodeThumb(it, tileW);
-                        if (bmp == null || !bindKey.equals(iv.getTag())) return;
                         ui.post(() -> {
-                            if (bindKey.equals(iv.getTag())) {
-                                iv.animate().cancel();
-                                iv.setImageBitmap(bmp);
-                                if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING) {
-                                    iv.setAlpha(1f);
-                                    iv.setScaleX(1f);
-                                    iv.setScaleY(1f);
-                                } else {
-                                    iv.setAlpha(0f);
-                                    iv.setScaleX(0.97f);
-                                    iv.setScaleY(0.97f);
-                                    iv.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                                            .setDuration(85).setInterpolator(UiKit.EASE_OUT).start();
-                                }
+                            if (!bindKey.equals(iv.getTag())) return;
+                            if (bmp == null) {
+                                iv.setTag(null); // decode failed: retry on the next bind
+                                return;
+                            }
+                            iv.animate().cancel();
+                            iv.setImageBitmap(bmp);
+                            if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_FLING) {
+                                iv.setAlpha(1f);
+                            } else {
+                                iv.setAlpha(0f);
+                                iv.animate().alpha(1f).setDuration(180).setInterpolator(UiKit.EASE_OUT).start();
                             }
                         });
                     });
                 } else {
-                    iv.setImageDrawable(placeholder);
+                    iv.setImageDrawable(holder.shimmer);
                     iv.setAlpha(1f);
+                    iv.setTag(null); // file not here yet: retry on the next bind
                 }
             }
         }

@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -67,7 +68,10 @@ final class ViewerController {
     private float dragX0, dragY0, lastPaperTickY, lastPaperTickX;
     private long lastPaperTickMs;
     private int dragMode = 0; // 0=none, 1=vertical dismiss, 2=horizontal page swipe
-    private boolean dragging, dragActive, passedDismissThreshold;
+    private boolean dragging, dragActive, passedDismissThreshold, swallowGesture;
+    private VelocityTracker velocity;
+    private Runnable pendingStep;    // page change waiting for the exit animation
+    private View hiddenCell;         // grid cell hidden while the hero image stands in for it
 
     ViewerController(Context ctx, UiKit uiKit, FeedStore store, SyncManager sync,
                      HqFetcher hqFetcher, Haptics haptics, Handler ui,
@@ -88,7 +92,7 @@ final class ViewerController {
         viewerLayer.setVisibility(View.GONE);
 
         viewerScrim = new View(ctx);
-        viewerScrim.setBackgroundColor(0xF507070b);
+        viewerScrim.setBackgroundColor(0xFA07070b);
         viewerScrim.setOnClickListener(v -> close(false));
         viewerLayer.addView(viewerScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -211,22 +215,77 @@ final class ViewerController {
         }
     }
 
+    void burstHeart() {
+        uiKit.heartBurst(viewerLayer, 96);
+    }
+
     /** Intercepts viewer gestures when open; returns true if event consumed. */
     boolean handleDispatchTouch(MotionEvent ev) {
         if (!isVisible()) return false;
         if (viewerClosing) return true;
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            swallowGesture = false;
+            flushPendingStep(); // a new touch must never strand a half-finished page turn
+        }
+        if (swallowGesture) return true;
         if (ev.getPointerCount() > 1 || (viewerImg != null && viewerImg.isZoomed())) {
-            if (dragActive) resetDragTransform(false);
+            boolean wasDragging = dragActive;
             dragging = false;
             dragActive = false;
+            dragMode = 0;
+            if (wasDragging) {
+                // Children were already cancelled, so the rest of this gesture has no owner.
+                swallowGesture = true;
+                resetDragTransform(true);
+                return true;
+            }
             return false;
         }
         return handleDrag(ev);
     }
 
+    /** Once a drag takes over, release whatever child was pressed / tracking the finger. */
+    private void cancelChildTouches(MotionEvent ev) {
+        MotionEvent cancel = MotionEvent.obtain(ev);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        viewerLayer.dispatchTouchEvent(cancel);
+        cancel.recycle();
+    }
+
+    private void flushPendingStep() {
+        Runnable r = pendingStep;
+        if (r == null) return;
+        pendingStep = null;
+        viewerImg.animate().cancel();
+        r.run();
+    }
+
+    private void hideCell(View cell) {
+        restoreCell();
+        if (cell == null) return;
+        hiddenCell = cell;
+        cell.setAlpha(0f);
+    }
+
+    private void restoreCell() {
+        if (hiddenCell != null) hiddenCell.setAlpha(1f);
+        hiddenCell = null;
+    }
+
+    /** Window position of the image's centre ignoring any translation / scale applied by gestures. */
+    private float[] restCenter() {
+        int[] loc = new int[2];
+        ((View) viewerImg.getParent()).getLocationInWindow(loc);
+        return new float[]{loc[0] + viewerImg.getLeft() + viewerImg.getWidth() * 0.5f,
+                loc[1] + viewerImg.getTop() + viewerImg.getHeight() * 0.5f};
+    }
+
     void open(FeedItem it, View srcCell) {
         viewerClosing = false;
         viewerChromeHidden = false;
+        pendingStep = null;
+        restoreCell();
         viewerSourceCell = srcCell;
         if (haptics != null) haptics.openDetail(srcCell);
 
@@ -266,8 +325,6 @@ final class ViewerController {
                 int dstW = viewerImg.getWidth();
                 int dstH = viewerImg.getHeight();
                 if (hasHero && dstW > 0 && dstH > 0) {
-                    int[] dstLoc = new int[2];
-                    viewerImg.getLocationInWindow(dstLoc);
                     float ratio = Math.min(2.0f, Math.max(0.5f, it.ratio()));
                     float fitW = dstW, fitH = dstW * ratio;
                     if (fitH > dstH) {
@@ -278,8 +335,9 @@ final class ViewerController {
                             Math.min(srcW / Math.max(1f, fitW), srcH / Math.max(1f, fitH))));
                     float srcCx = srcLoc[0] + srcW * 0.5f;
                     float srcCy = srcLoc[1] + srcH * 0.5f;
-                    float dstCx = dstLoc[0] + dstW * 0.5f;
-                    float dstCy = dstLoc[1] + dstH * 0.5f;
+                    float[] rest = restCenter();
+                    float dstCx = rest[0];
+                    float dstCy = rest[1];
 
                     viewerImg.setPivotX(dstW * 0.5f);
                     viewerImg.setPivotY(dstH * 0.5f);
@@ -295,13 +353,15 @@ final class ViewerController {
                     viewerImg.setAlpha(0f);
                 }
 
-                viewerScrim.animate().alpha(1f).setDuration(175).setInterpolator(UiKit.EASE_OUT).start();
+                if (hasHero) hideCell(srcCell);
+                viewerScrim.animate().alpha(1f).setDuration(240).setInterpolator(UiKit.EASE_OUT)
+                        .withEndAction(ViewerController.this::restoreCell).start();
                 viewerImg.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).alpha(1f)
-                        .setDuration(195).setInterpolator(UiKit.EASE_OUT).withLayer().start();
+                        .setDuration(300).setInterpolator(UiKit.EASE_OUT).withLayer().start();
                 viewerTopBar.animate().alpha(1f).translationY(0f)
-                        .setDuration(155).setStartDelay(25).setInterpolator(UiKit.EASE_OUT).start();
+                        .setDuration(220).setStartDelay(60).setInterpolator(UiKit.EASE_OUT).start();
                 viewerBottomArea.animate().alpha(1f).translationY(0f)
-                        .setDuration(165).setStartDelay(25).setInterpolator(UiKit.EASE_OUT).start();
+                        .setDuration(260).setStartDelay(60).setInterpolator(UiKit.EASE_OUT).start();
                 return true;
             }
         });
@@ -310,6 +370,8 @@ final class ViewerController {
     void close(boolean fromDrag) {
         if (viewerClosing || !isVisible()) return;
         viewerClosing = true;
+        pendingStep = null;
+        restoreCell();
         if (haptics != null) haptics.paperDismiss();
         if (hqFetcher != null) hqFetcher.cancelAll();
         viewerImg.resetZoom();
@@ -319,9 +381,9 @@ final class ViewerController {
         viewerScrim.animate().cancel();
         viewerImg.animate().cancel();
 
-        viewerTopBar.animate().alpha(0f).translationY(-uiKit.dp(10)).setDuration(105).setInterpolator(UiKit.EASE_IN).start();
-        viewerBottomArea.animate().alpha(0f).translationY(uiKit.dp(14)).setDuration(105).setInterpolator(UiKit.EASE_IN).start();
-        viewerScrim.animate().alpha(0f).setDuration(145).setInterpolator(UiKit.EASE_IN).start();
+        viewerTopBar.animate().setStartDelay(0).alpha(0f).translationY(-uiKit.dp(10)).setDuration(105).setInterpolator(UiKit.EASE_IN).start();
+        viewerBottomArea.animate().setStartDelay(0).alpha(0f).translationY(uiKit.dp(14)).setDuration(105).setInterpolator(UiKit.EASE_IN).start();
+        viewerScrim.animate().alpha(0f).setDuration(220).setInterpolator(UiKit.EASE_IN).start();
 
         boolean heroBack = false;
         FeedItem cur = viewerItem;
@@ -335,11 +397,10 @@ final class ViewerController {
                 && cur.id.equals(((FeedAdapter.CellHolder) sc.getTag()).item.id)
                 && viewerImg.getWidth() > 0 && viewerImg.getHeight() > 0) {
             int[] srcLoc = new int[2];
-            int[] dstLoc = new int[2];
             sc.getLocationInWindow(srcLoc);
-            viewerImg.getLocationInWindow(dstLoc);
-            float restCx = dstLoc[0] - viewerImg.getTranslationX() + viewerImg.getWidth() * 0.5f;
-            float restCy = dstLoc[1] - viewerImg.getTranslationY() + viewerImg.getHeight() * 0.5f;
+            float[] rest = restCenter();
+            float restCx = rest[0];
+            float restCy = rest[1];
             float srcCx = srcLoc[0] + sc.getWidth() * 0.5f;
             float srcCy = srcLoc[1] + sc.getHeight() * 0.5f;
 
@@ -358,12 +419,13 @@ final class ViewerController {
                     .translationY(srcCy - restCy)
                     .scaleX(targetScale)
                     .scaleY(targetScale)
-                    .alpha(0.15f)
-                    .setDuration(155)
-                    .setInterpolator(UiKit.EASE_IN)
+                    .alpha(0.85f)
+                    .setDuration(240)
+                    .setInterpolator(UiKit.EASE_OUT)
                     .withLayer()
                     .withEndAction(this::finishClose)
                     .start();
+            hideCell(sc);
             heroBack = true;
         }
         if (!heroBack) {
@@ -385,6 +447,7 @@ final class ViewerController {
 
     private void finishClose() {
         viewerLayer.setVisibility(View.GONE);
+        restoreCell();
         viewerImg.setTranslationX(0f);
         viewerImg.setTranslationY(0f);
         viewerImg.setScaleX(1f);
@@ -423,15 +486,15 @@ final class ViewerController {
         viewerTopBar.animate().cancel();
         viewerBottomArea.animate().cancel();
         if (viewerChromeHidden) {
-            viewerTopBar.animate().alpha(0f).translationY(-uiKit.dp(16)).setDuration(135).setInterpolator(UiKit.EASE_IN)
+            viewerTopBar.animate().setStartDelay(0).alpha(0f).translationY(-uiKit.dp(16)).setDuration(135).setInterpolator(UiKit.EASE_IN)
                     .withEndAction(() -> viewerTopBar.setVisibility(View.INVISIBLE)).start();
-            viewerBottomArea.animate().alpha(0f).translationY(uiKit.dp(20)).setDuration(135).setInterpolator(UiKit.EASE_IN)
+            viewerBottomArea.animate().setStartDelay(0).alpha(0f).translationY(uiKit.dp(20)).setDuration(135).setInterpolator(UiKit.EASE_IN)
                     .withEndAction(() -> viewerBottomArea.setVisibility(View.INVISIBLE)).start();
         } else {
             viewerTopBar.setVisibility(View.VISIBLE);
             viewerBottomArea.setVisibility(View.VISIBLE);
-            viewerTopBar.animate().alpha(1f).translationY(0f).setDuration(145).setInterpolator(UiKit.EASE_OUT).start();
-            viewerBottomArea.animate().alpha(1f).translationY(0f).setDuration(145).setInterpolator(UiKit.EASE_OUT).start();
+            viewerTopBar.animate().setStartDelay(0).alpha(1f).translationY(0f).setDuration(145).setInterpolator(UiKit.EASE_OUT).start();
+            viewerBottomArea.animate().setStartDelay(0).alpha(1f).translationY(0f).setDuration(145).setInterpolator(UiKit.EASE_OUT).start();
         }
     }
 
@@ -560,34 +623,35 @@ final class ViewerController {
         if (haptics != null) haptics.pageFlip();
         hqFetcher.cancelAll();
         viewerImg.animate().cancel();
+        pendingStep = () -> {
+            if (viewerClosing || !isVisible()) return;
+            View cell = host.findVisibleCellFor(nextIt.id);
+            viewerSourceCell = cell;
+            viewerIndex = nextIdx;
+            bindMetadataAndFetch(nextIt, cell);
+            viewerImg.setTranslationX(enterX);
+            viewerImg.setTranslationY(0f);
+            viewerImg.setScaleX(0.95f);
+            viewerImg.setScaleY(0.95f);
+            viewerImg.setAlpha(0.25f);
+            viewerImg.animate()
+                    .translationX(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(240).setInterpolator(UiKit.EASE_OUT).withLayer().start();
+        };
         viewerImg.animate()
                 .translationX(exitX).scaleX(0.92f).scaleY(0.92f).alpha(0.15f)
-                .setDuration(95).setInterpolator(UiKit.EASE_IN).withLayer()
-                .withEndAction(() -> {
-                    if (viewerClosing || !isVisible()) return;
-                    View cell = host.findVisibleCellFor(nextIt.id);
-                    viewerSourceCell = cell;
-                    viewerIndex = nextIdx;
-                    bindMetadataAndFetch(nextIt, cell);
-                    viewerImg.setTranslationX(enterX);
-                    viewerImg.setTranslationY(0f);
-                    viewerImg.setScaleX(0.95f);
-                    viewerImg.setScaleY(0.95f);
-                    viewerImg.setAlpha(0.25f);
-                    viewerImg.animate()
-                            .translationX(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                            .setDuration(145).setInterpolator(UiKit.EASE_OUT).withLayer().start();
-                }).start();
+                .setDuration(110).setInterpolator(UiKit.EASE_IN).withLayer()
+                .withEndAction(this::flushPendingStep).start();
     }
 
     private void resetDragTransform(boolean animate) {
         if (animate) {
-            viewerImg.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f)
-                    .setDuration(140).setInterpolator(UiKit.EASE_OUT).start();
+            viewerImg.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(260).setInterpolator(UiKit.EASE_OUT).start();
             viewerScrim.animate().alpha(1f).setDuration(140).setInterpolator(UiKit.EASE_OUT).start();
             if (!viewerChromeHidden) {
-                viewerTopBar.animate().alpha(1f).setDuration(130).setInterpolator(UiKit.EASE_OUT).start();
-                viewerBottomArea.animate().alpha(1f).setDuration(130).setInterpolator(UiKit.EASE_OUT).start();
+                viewerTopBar.animate().setStartDelay(0).alpha(1f).translationY(0f).setDuration(130).setInterpolator(UiKit.EASE_OUT).start();
+                viewerBottomArea.animate().setStartDelay(0).alpha(1f).translationY(0f).setDuration(130).setInterpolator(UiKit.EASE_OUT).start();
             }
         } else {
             viewerImg.setTranslationX(0f);
@@ -603,6 +667,16 @@ final class ViewerController {
     }
 
     private boolean handleDrag(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (velocity == null) velocity = VelocityTracker.obtain();
+            else velocity.clear();
+        }
+        if (velocity != null) {
+            MotionEvent raw = MotionEvent.obtain(ev);
+            raw.setLocation(ev.getRawX(), ev.getRawY());
+            velocity.addMovement(raw);
+            raw.recycle();
+        }
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 dragX0 = ev.getRawX();
@@ -626,11 +700,16 @@ final class ViewerController {
                         lastPaperTickY = ev.getRawY();
                         lastPaperTickMs = System.currentTimeMillis();
                         if (haptics != null) haptics.paperFriction(0f);
+                        viewerImg.animate().cancel();
+                        cancelChildTouches(ev);
                     } else if (Math.abs(dx) > uiKit.dp(16) && Math.abs(dx) > Math.abs(dy) * 1.15f) {
                         dragMode = 2;
                         dragActive = true;
                         lastPaperTickX = ev.getRawX();
                         lastPaperTickMs = System.currentTimeMillis();
+                        viewerImg.animate().cancel();
+                        viewerImg.setAlpha(1f);
+                        cancelChildTouches(ev);
                     }
                 }
                 if (dragMode == 1) {
@@ -689,19 +768,29 @@ final class ViewerController {
                     dragActive = false;
                     dragMode = 0;
                     passedDismissThreshold = false;
-                    if (mode == 1) {
-                        if (dyEnd > uiKit.dp(90)) close(true);
-                        else {
-                            if (haptics != null) haptics.paperSnapBack();
-                            resetDragTransform(true);
-                        }
-                    } else if (mode == 2) {
-                        if (dxEnd < -uiKit.dp(72)) step(+1);
-                        else if (dxEnd > uiKit.dp(72)) step(-1);
-                        else {
-                            if (haptics != null) haptics.paperSnapBack();
-                            resetDragTransform(true);
-                        }
+                    float vx = 0f, vy = 0f;
+                    if (velocity != null) {
+                        velocity.computeCurrentVelocity(1000);
+                        vx = velocity.getXVelocity();
+                        vy = velocity.getYVelocity();
+                    }
+                    boolean released = ev.getActionMasked() == MotionEvent.ACTION_UP;
+                    float flick = uiKit.dp(600), minTravel = uiKit.dp(24);
+                    int page = 0;
+                    boolean dismiss = false;
+                    if (released && mode == 1) {
+                        // Flicking back up cancels even past the distance threshold.
+                        dismiss = vy > -flick && (dyEnd > uiKit.dp(90) || (vy > flick && dyEnd > minTravel));
+                    } else if (released && mode == 2) {
+                        boolean flung = Math.abs(vx) > flick && Math.abs(dxEnd) > minTravel && vx * dxEnd > 0;
+                        boolean reversed = Math.abs(vx) > flick && vx * dxEnd < 0;
+                        if (!reversed && (flung || Math.abs(dxEnd) > uiKit.dp(72))) page = dxEnd < 0 ? 1 : -1;
+                    }
+                    if (dismiss) close(true);
+                    else if (page != 0) step(page);
+                    else {
+                        if (haptics != null) haptics.paperSnapBack();
+                        resetDragTransform(true);
                     }
                     return true;
                 }

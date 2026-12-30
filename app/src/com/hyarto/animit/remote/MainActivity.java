@@ -256,8 +256,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
         list.setDivider(null);
         list.setDividerHeight(0);
         list.setSelector(android.R.color.transparent);
+        list.setLayoutAnimation(uiKit.staggerIn()); // first layout only
 
-        adapter = new FeedAdapter(this, uiKit, store, decodePool, ui, placeholder, new FeedAdapter.Callbacks() {
+        adapter = new FeedAdapter(this, uiKit, store, decodePool, ui, new FeedAdapter.Callbacks() {
             @Override public void onItemClick(FeedItem item, View cellView) {
                 viewer.open(item, cellView);
             }
@@ -415,8 +416,10 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
 
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(hsv);
         LinearLayout chips = new LinearLayout(this);
         chips.setGravity(Gravity.CENTER_VERTICAL);
+        chips.setLayoutTransition(new android.animation.LayoutTransition()); // chips glide in/out
 
         modeChip = uiKit.pill("Feed", UiKit.ACCENT, Color.WHITE, () -> {
             onlyMarked = !onlyMarked;
@@ -498,16 +501,9 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
             store.removeFromAutoSaveQueue(it.id);
             store.clearAutoSaveFailed(it.id);
         }
-        if (burstAnchor instanceof FrameLayout && next) {
-            FrameLayout fl = (FrameLayout) burstAnchor;
-            TextView pop = uiKit.tv("♥", 36, UiKit.ACCENT);
-            fl.addView(pop, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-            pop.setScaleX(0.4f);
-            pop.setScaleY(0.4f);
-            pop.animate().scaleX(1.25f).scaleY(1.25f).alpha(0f).setDuration(260)
-                    .setInterpolator(UiKit.SPRING_POP)
-                    .withEndAction(() -> fl.removeView(pop)).start();
+        if (next) {
+            if (burstAnchor instanceof FrameLayout) uiKit.heartBurst((FrameLayout) burstAnchor, 40);
+            else if (viewer.isVisible()) viewer.burstHeart();
         }
         updateChipLabels();
         viewer.onMarkChanged(it.id, next);
@@ -541,15 +537,16 @@ public class MainActivity extends Activity implements AnimitApp.UiListener {
     private void animateListSwap() {
         if (list == null) return;
         list.animate().cancel();
-        list.setAlpha(0.75f);
-        list.setTranslationY(uiKit.dp(6));
-        list.animate().alpha(1f).translationY(0f).setDuration(110).setInterpolator(UiKit.EASE_OUT).start();
+        list.setAlpha(0f);
+        list.setTranslationY(uiKit.dp(14));
+        list.animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(UiKit.EASE_OUT).start();
     }
 
     private void rebuildDisplay() {
         displayItems = store.listFeed(onlyMarked, onlyKeepers, activeFilter, shuffled, shuffleSeed);
         displayedIds.clear();
         for (FeedItem it : displayItems) displayedIds.add(it.id);
+        if (displayItems.isEmpty() && emptyHint.getVisibility() != View.VISIBLE) uiKit.fadeUp(emptyHint);
         emptyHint.setVisibility(displayItems.isEmpty() ? View.VISIBLE : View.GONE);
         if (displayItems.isEmpty()) {
             if (activeFilter.isActive()) {

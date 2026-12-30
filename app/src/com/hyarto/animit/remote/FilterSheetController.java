@@ -96,6 +96,7 @@ final class FilterSheetController {
         body.addView(uiKit.tv("分辨率档位", 12f, UiKit.MUTED));
         HorizontalScrollView resScroll = new HorizontalScrollView(ctx);
         resScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(resScroll);
         LinearLayout resRow = new LinearLayout(ctx);
         resRow.setPadding(0, uiKit.dp(6), 0, uiKit.dp(14));
         String[] resLabels = new String[]{"全部", "≥2MP (1024+)", "1MP (768p)", "≤0.5MP (512/544)"};
@@ -147,6 +148,7 @@ final class FilterSheetController {
         // Quick keyword chips
         HorizontalScrollView qScroll = new HorizontalScrollView(ctx);
         qScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(qScroll);
         LinearLayout qRow = new LinearLayout(ctx);
         qRow.setPadding(0, 0, 0, uiKit.dp(14));
         String[] quickTags = new String[]{"socks", "stockings", "fishnet", "heels", "boots", "sitting", "yoga", "qwen"};

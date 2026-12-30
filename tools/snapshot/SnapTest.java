@@ -157,6 +157,7 @@ public class SnapTest {
         if (list != null && list.getChildCount() > 0) {
             ((ViewGroup) list.getChildAt(0)).getChildAt(0).performClick();
             settle(900); shot(m, "04_viewer");
+            gestures(m, list);
         }
         StoryTheaterActivity t = launch(StoryTheaterActivity.class, null);
         shot(t, "05_theater");
@@ -168,6 +169,67 @@ public class SnapTest {
         shot(r, "08_finale");
         shot(launch(WishlistActivity.class, null), "09_wishlist");
         shot(launch(SrLabActivity.class, null), "10_srlab");
+    }
+
+    /** Drives real touch events through the Activity: swipe, interrupted swipe, drag-dismiss. */
+    static void gestures(MainActivity m, ViewGroup list) throws Exception {
+        View root = m.getWindow().getDecorView();
+        ZoomImageView img = findZoom(root);
+        float cx = root.getWidth() / 2f, cy = root.getHeight() / 2f;
+        swipe(m, cx + 300, cy, cx - 300, cy);
+        settle(700);
+        check(find(root, "2/24") != null, "swipe turns the page");
+        swipe(m, cx + 300, cy, cx - 300, cy);
+        swipe(m, cx, cy, cx + 2, cy); // tap during the exit animation
+        settle(900);
+        shot(m, "04b_after_interrupt");
+        check(findAny(root, "3/24"), "interrupted swipe still lands");
+        check(img.getAlpha() == 1f && img.getTranslationX() == 0f && img.getScaleX() == 1f, "image restored");
+        swipe(m, cx, cy - 300, cx, cy + 400);
+        settle(900);
+        check(!img.isShown(), "drag down dismisses");
+        for (int r = 0; r < list.getChildCount(); r++) {
+            ViewGroup row = (ViewGroup) list.getChildAt(r);
+            for (int c = 0; c < row.getChildCount(); c++) check(row.getChildAt(c).getAlpha() == 1f, "cell visible again");
+        }
+    }
+
+    static boolean findAny(View v, String text) {
+        if (v instanceof TextView && ((TextView) v).getText().toString().contains(text)) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (findAny(g.getChildAt(i), text)) return true;
+        }
+        return false;
+    }
+
+    static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError(what);
+    }
+
+    static void swipe(Activity a, float x0, float y0, float x1, float y1) throws Exception {
+        long t = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i <= 8; i++) {
+            int action = i == 0 ? 0 : (i == 8 ? 1 : 2);
+            float f = Math.min(1f, i / 7f);
+            android.view.MotionEvent e = android.view.MotionEvent.obtain(t, t + i * 8, action,
+                    x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 0);
+            a.dispatchTouchEvent(e);
+            e.recycle();
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+    }
+
+    static ZoomImageView findZoom(View v) {
+        if (v instanceof ZoomImageView) return (ZoomImageView) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                ZoomImageView r = findZoom(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     static ViewGroup findList(View v) {
