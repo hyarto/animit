@@ -823,11 +823,9 @@ final class TheaterPage extends Page implements StoryStore.Listener {
     private void showEpisodeActionMenu(StoryStore.EpisodeData ep) {
         boolean cached = storyStore.isBundleCached(ep.id);
         boolean starred = storyStore.isStarred(ep.id);
-        List<String> opts = new ArrayList<>();
-        List<Runnable> acts = new ArrayList<>();
+        ActionSheet menu = new ActionSheet(act, uiKit, ep.title, null);
 
-        opts.add(starred ? "取消珍藏（允许参与缓存清理）" : "收藏珍藏（永久保留本地缓存）");
-        acts.add(() -> {
+        menu.add(Icons.STAR, starred ? "取消珍藏（允许参与缓存清理）" : "收藏珍藏（永久保留本地缓存）", () -> {
             haptics.markSwitch(null, !starred);
             storyStore.toggleStar(ep, !starred);
             Toast.makeText(act, !starred ? "已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
@@ -835,33 +833,25 @@ final class TheaterPage extends Page implements StoryStore.Listener {
 
         if (cached && !starred) {
             long sz = storyStore.getBundleBytes(ep.id);
-            opts.add(String.format(Locale.US, "清理本集本地缓存 (%.1f MB)", sz / 1048576.0));
-            acts.add(() -> {
+            menu.add(Icons.TRASH, String.format(Locale.US, "清理本集本地缓存 (%.1f MB)", sz / 1048576.0), () -> {
                 storyStore.clearSingleNonStarred(ep.id);
                 haptics.confirmDone();
                 Toast.makeText(act, "已清理本集手机缓存", Toast.LENGTH_SHORT).show();
             });
         } else if (!cached && !ep.isActive() && !TextUtils.isEmpty(ep.bundleUrl)) {
-            opts.add("立即下载离线 Bundle");
-            acts.add(() -> {
+            menu.add(Icons.DOWNLOAD, "立即下载离线 Bundle", () -> {
                 storyStore.forceDownloadBundle(ep.id, ep.bundleUrl, null);
                 Toast.makeText(act, "已加入后台离线下载队列", Toast.LENGTH_SHORT).show();
             });
         }
 
         if (storyStore.isWatched(ep.id)) {
-            opts.add("标为未看");
-            acts.add(() -> storyStore.markUnwatched(ep.id));
+            menu.add(Icons.REFRESH, "标为未看", () -> storyStore.markUnwatched(ep.id));
         }
 
-        opts.add("从服务器彻底删除");
-        acts.add(() -> storyStore.deleteEpisodeAsync(ep.id,
+        menu.addDestructive(Icons.TRASH, "从服务器彻底删除", () -> storyStore.deleteEpisodeAsync(ep.id,
                 () -> Toast.makeText(act, "已删除剧集", Toast.LENGTH_SHORT).show(),
                 (x, err) -> Toast.makeText(act, "删除失败: " + err, Toast.LENGTH_SHORT).show()));
-
-        new AlertDialog.Builder(act)
-                .setTitle(ep.title)
-                .setItems(opts.toArray(new String[0]), (d, which) -> acts.get(which).run())
-                .show();
+        menu.show();
     }
 }

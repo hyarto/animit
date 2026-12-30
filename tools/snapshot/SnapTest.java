@@ -112,7 +112,10 @@ public class SnapTest {
     }
 
     static void shot(Activity a, String name) throws Exception {
-        View v = a.getWindow().getDecorView();
+        shot(a.getWindow().getDecorView(), name);
+    }
+
+    static void shot(View v, String name) throws Exception {
         Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
         // Manual draws don't advance the drawing clock, so view (layout) animations would stay on
         // frame 0. Start them, drop them, and capture the end state.
@@ -275,6 +278,7 @@ public class SnapTest {
         tab(m, "图流");
         check(((android.widget.ListView) list).getAdapter().getCount() == rows, "feed survives a visit to marked");
         tab(m, "沙龙"); shot(m, "05_theater");
+        actionSheet(m);
         clickDesc(m, "手动开拍"); shot(m, "06_composer");
         check(findAny(root, "开拍一集") && find(root, "开拍一集") != null, "composer expands");
         tab(m, "实验室"); shot(m, "10_srlab");
@@ -305,6 +309,25 @@ public class SnapTest {
     static View scrollerOf(View v) {
         while (!(v instanceof android.widget.ScrollView)) v = (View) v.getParent();
         return v;
+    }
+
+    /** Episode long-press opens our bottom sheet; delete needs a second tap; back closes it. */
+    static void actionSheet(MainActivity m) throws Exception {
+        View card = find(m.getWindow().getDecorView(), "镜像阶段");
+        while (!card.isLongClickable()) card = (View) card.getParent();
+        card.performLongClick();
+        settle(900);
+        android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        check(d != null && d.isShowing(), "action sheet opens");
+        View sheet = d.getWindow().getDecorView();
+        TextView del = (TextView) find(sheet, "从服务器彻底删除");
+        del.performClick();
+        settle(200);
+        check(d.isShowing() && del.getText().toString().startsWith("再点一次确认"), "delete asks twice");
+        shot(sheet, "05b_action_sheet");
+        d.onBackPressed();
+        settle(700);
+        check(!d.isShowing(), "back closes the sheet");
     }
 
     /** Marking may restyle the button and badge, but must never drop anything on top of the photo. */

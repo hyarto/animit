@@ -28,6 +28,7 @@ final class SheetLayer extends FrameLayout {
     private VelocityTracker tracker;
     private float downX, downY, dragStartY, startOffset;
     private boolean dragging, open;
+    private Runnable onHidden;
 
     SheetLayer(Context ctx, UiKit uiKit, LinearLayout sheet) {
         super(ctx);
@@ -57,6 +58,9 @@ final class SheetLayer extends FrameLayout {
     /** Content scroller: a downward drag only moves the sheet once this is at its top. */
     void setScroller(ScrollView s) { this.scroll = s; }
 
+    /** Runs after the close animation, e.g. to drop a hosting window. */
+    void setOnHidden(Runnable r) { this.onHidden = r; }
+
     boolean isOpenOrClosing() { return getVisibility() == VISIBLE; }
 
     void show() {
@@ -84,7 +88,10 @@ final class SheetLayer extends FrameLayout {
         open = false;
         InputMethodManager ime = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (ime != null) ime.hideSoftInputFromWindow(getWindowToken(), 0);
-        animateTo(hiddenOffset(), 200, () -> setVisibility(GONE));
+        animateTo(hiddenOffset(), 200, () -> {
+            setVisibility(GONE);
+            if (onHidden != null) onHidden.run();
+        });
     }
 
     private float hiddenOffset() {

@@ -213,7 +213,7 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         card.addView(tsScroll);
 
         titleInput = new EditText(this);
-        titleInput.setHint("标题 / 选题（如：拉康的镜像阶段 / 为什么猫总能四脚落地）");
+        titleInput.setHint("标题 / 选题（如：拉康的镜像阶段）");
         titleInput.setHintTextColor(UiKit.MUTED);
         titleInput.setTextColor(Color.WHITE);
         titleInput.setTextSize(13.5f);
@@ -513,21 +513,18 @@ public final class WishlistActivity extends Activity implements WishlistStore.Li
         if (!TextUtils.isEmpty(w.visualVibe)) msg.append("预设舞台与穿搭：\n").append(w.visualVibe).append("\n\n");
         msg.append("编号：").append(w.id).append(" · 状态：").append(w.status);
 
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("《" + w.title + "》")
-                .setMessage(msg.toString())
-                .setPositiveButton("关闭", null);
-
+        ActionSheet menu = new ActionSheet(this, uiKit, "《" + w.title + "》", msg.toString());
         if (!STATUS_DONE.equals(w.status)) {
             final int nextPrio = w.priority <= 1 ? 2 : 1;
-            b.setNeutralButton(nextPrio == 1 ? "设为插队优先" : "取消插队", (d, which) ->
+            menu.add(Icons.BOLT, nextPrio == 1 ? "设为插队优先" : "取消插队", () ->
                     wishlistStore.updatePriority(w.id, nextPrio, (online, wid, resMsg) ->
                             Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
-            b.setNegativeButton("移除愿望", (d, which) ->
+            menu.addDestructive(Icons.TRASH, "移除愿望", () ->
                     wishlistStore.deleteWish(w.id, (online, wid, resMsg) ->
                             Toast.makeText(WishlistActivity.this, resMsg, Toast.LENGTH_SHORT).show()));
         }
-        b.show();
+        menu.add(Icons.CLOSE, "关闭", () -> {});
+        menu.show();
     }
 
     private String seriesTitleOf(String sid) {
