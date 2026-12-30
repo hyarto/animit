@@ -35,20 +35,30 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done (compiles; "device" = stil
 - [x] Settings as its own tab (`SettingsPage` + `SettingsKit` + `Toggle`), one accent; confirm before destructive clears
 - [x] One selected-chip look (`UiKit.chipState`) on feed, filter sheet, salon, wishlist, SR lab; snapshot harness covers tabs + settings
 
+## UI step 3 (v2.13.0): one style, quieter mark
+- [x] Mark: removed full-screen heart; grid = small corner badge pop, viewer = button + icon pop,
+      reader star = header button pop (device: judge strength + haptic pairing)
+- [x] Line icons everywhere instead of emoji / text glyphs; same titles, header buttons, chips, CTA
+- [x] Salon / reader / wishlist use `UiKit` tokens (dropped gold, lavender, pink→violet gradients)
+- [x] `ActionSheet` for episode + wish menus; server delete now needs a second tap; themed dialogs
+- [x] `tools/ui_lint.sh`, `tools/snapshot/compare.sh`, tests for quiet mark + action sheet
+
 ## Next: needs a real phone (ideally the Fold6)
 - [ ] Step 2 feel check: tab switch motion, settings switches / segmented control, IME hiding the nav bar (API 30+)
 - [ ] `bash app/build_apk.sh` with NDK + QAIRT (only javac/aapt2/d8 verified in the sandbox)
 - [ ] Feel check: hero open/close, stagger entrances, sheet drag vs. ScrollView, predictive-back / activity transitions
+- [ ] v2.13.0: ActionSheet (status/nav bar colours, predictive back), dialog background, chip row width
 - [ ] Gesture thresholds (600dp/s flick, 72dp page, 90dp dismiss)
 - [ ] Fold/unfold with viewer or reader open
 
 ## Ideas not done
 - Header collapses while scrolling the feed
 - Viewer: neighbour image follows the finger (real pager) instead of exit/enter
-- Replace AlertDialogs in Wishlist / Theater / Settings with SheetLayer menus
+- Move remaining confirm / input AlertDialogs (settings clears, new series) into sheets
 - Wishlist as an in-shell sub-page of 沙龙
 
 ## Log
 - Polish pass: foundations, feed, viewer, story/reader/wishlist/SR, gesture regressions in `tools/snapshot`.
 - UI step 2 (v2.12.0): bottom nav, pull-on-any-screen fix, settings page, unified chip style,
   `tools/setup_env.sh`, `tools/build_slim_apk.sh`. Snapshot harness: 3 tests, all passing.
+- UI step 3 (v2.13.0): style unification + calmer mark animation. ui_lint 0 issues, 4 snapshot tests pass.

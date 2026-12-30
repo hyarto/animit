@@ -6,7 +6,7 @@ Lightweight pure-Java Android client (`com.hyarto.animit.remote`, no NDK / no on
 - **Bottom navigation**: 图流 · 收藏 · 沙龙 · 实验室 · 设置.
 - **Auto-sync on LAN Wi-Fi**: Detects Wi-Fi connectivity, probes `{serverUrl}/api/ping`, fetches `/api/feed/manifest`, downloads the newest compressed **WebP** product images in parallel, and maintains a rolling **2 GiB** local cache on the phone (preserving marked items).
 - **Pulls while any screen is open** (feed, salon, reader, settings…), every 30 s.
-- **Offline-first infinite feed**: Browse `x1 / x2 / x3` pinch-zoomable grid with aspect-ratio tiles, shimmer loading placeholders, `Newest` / `Shuffle` order, and double-tap heart burst.
+- **Offline-first infinite feed**: Browse `x1 / x2 / x3` pinch-zoomable grid with aspect-ratio tiles, shimmer loading placeholders, `Newest` / `Shuffle` order, and long-press to mark.
 - **Mark & HF Archive lookup**: Tap ♥ in feed or full-screen viewer to mark favorites (queued offline and synced to server on reconnect). Displays HuggingFace dataset shard pointer (`repo/shard :: member`) for archived originals — tap to copy.
 - **Remote control & Gallery save**: Start/Stop the `.16` 24h worker from the 设置 tab, open the Web Studio directly in the browser, or save any WebP to `Pictures/AnimitRemote`.
 

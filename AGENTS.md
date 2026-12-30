@@ -32,9 +32,22 @@ Cross-session memory. Read this and `TODO.md` first; update both as you go.
 - Seen-marking must stay gated on "feed tab on screen" (`onScroll` in MainActivity).
 
 ## UI conventions
-- One accent (`ACCENT`). Toggle chips: `UiKit.chipState`. Green/amber are for status text/dots only.
-- Settings: build rows with `SettingsKit`; icons are `Icons` (drawn in code, no R class).
-- Palette, easing curves, factories: `UiKit`. Use them; don't add new one-off curves.
+Run `bash tools/ui_lint.sh` before committing UI work (emoji-as-icon, gradients, stray accents).
+- One accent, always solid: `UiKit.ACCENT` with `ON_ACCENT` text. No gradients, no second brand colour.
+  `OK_GREEN` / `WARN_AMBER` are status text/dots only; `DANGER` is destructive/failed only.
+- No emoji or text glyphs (↻ ✕ ‹ ★) as icons: add a glyph to `Icons`, attach with `uiKit.icon(textView, …)`.
+- Screen title `uiKit.title()`; header buttons `uiKit.iconButton()`; CTA `uiKit.primary()`;
+  chips `uiKit.pill()` + `uiKit.chipState()`; cards `SURFACE` + `CARD_RADIUS`, no coloured borders.
+- Feedback for marking/starring stays on the control (badge pop, `Icons.pop`). **Never animate anything
+  over the photo** — the user found the old big heart distracting.
+- Settings rows: `SettingsKit`. Palette, curves, factories: `UiKit`; don't add one-off curves/colours.
 - Press feedback: `UiKit.pressable(v)` (StateListAnimator; don't use touch listeners).
-- Bottom sheets: wrap content in `SheetLayer` (drag-to-dismiss, scrim, `setScroller`).
+- Menus: `ActionSheet` (not AlertDialog lists; `addDestructive` asks twice). Custom sheets: `SheetLayer`.
+  AlertDialog only for confirms / text input; themed by `AppDialog` in `res/values/styles.xml`.
 - Activity transitions / window background: `res/values/styles.xml` (aapt2 needs `--auto-add-overlay`).
+
+## Tools
+- `tools/snapshot/compare.sh [ref]` — before/after PNGs of every changed screen (ImageMagick).
+  `montage` crashes in the cloud sandbox; use `convert … +append`.
+- Snapshot tests find buttons by text or `contentDescription`; keep descriptions stable.
+- Set `git config user.name hyarto-bot; git config user.email bot@users.noreply.github.com` in a fresh clone.
