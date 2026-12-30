@@ -1,6 +1,9 @@
 package com.hyarto.animit.remote;
 
 import android.app.Activity;
+import android.animation.ObjectAnimator;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Color;
@@ -61,6 +64,8 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
     private int activeFilter = FILTER_ALL;
     private boolean composerExpanded = false;
     private boolean creating = false;
+    private String shelfSig = null;   // what the hero + grid currently show
+    private String shelfView = null;  // filter + sort of that render
 
     private TextView shelfSubTv;
     private TextView clearCacheBtn;
@@ -186,6 +191,10 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         composeToggleBtn = glassIconBtn("＋", CARD_GLASS2, UiKit.TEXT, () -> {
             composerExpanded = !composerExpanded;
+            AutoTransition slide = new AutoTransition();
+            slide.setDuration(240);
+            slide.setInterpolator(UiKit.EASE_OUT);
+            TransitionManager.beginDelayedTransition((ViewGroup) composerCard.getParent(), slide);
             composerCard.setVisibility(composerExpanded ? View.VISIBLE : View.GONE);
             composeToggleBtn.setText(composerExpanded ? "✕" : "＋");
         });
@@ -222,6 +231,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
         // Filter pills row
         HorizontalScrollView fScroll = new HorizontalScrollView(this);
         fScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(fScroll);
         LinearLayout filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] fLabels = new String[]{"全部", "未看", "★ 珍藏", "离线"};
@@ -268,6 +278,7 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
         episodeGrid = new LinearLayout(this);
         episodeGrid.setOrientation(LinearLayout.VERTICAL);
+        episodeGrid.setLayoutAnimation(uiKit.staggerIn());
         col.addView(episodeGrid);
 
         shelfEmptyTv = uiKit.tv("", 13f, UiKit.MUTED);
@@ -475,6 +486,26 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
                     break;
             }
         }
+
+        // Store callbacks arrive often (downloads, polling); only rebuild when something visible changed.
+        String viewKey = activeFilter + "/" + storyStore.isSortOldestFirst();
+        StringBuilder sig = new StringBuilder(viewKey).append(getResources().getDisplayMetrics().widthPixels);
+        for (StoryStore.EpisodeData ep : filtered) {
+            sig.append('|').append(ep.id).append(ep.status).append(ep.title).append(ep.summary)
+                    .append(ep.coverUrl).append(ep.author).append(ep.kind)
+                    .append(ep.readyPanels).append(ep.panelCount).append(ep.stageDetail).append(ep.hasAudio)
+                    .append(ep.bundleBytes).append(storyStore.getBundleBytes(ep.id))
+                    .append(storyStore.isWatched(ep.id)).append(storyStore.isStarred(ep.id))
+                    .append(storyStore.isBundleCached(ep.id)).append(storyStore.isDownloading(ep.id));
+        }
+        if (sig.toString().equals(shelfSig)) return;
+        shelfSig = sig.toString();
+        if (shelfView != null && !shelfView.equals(viewKey)) {
+            uiKit.fadeUp(heroSlot);
+            uiKit.fadeUp(episodeGrid);
+            uiKit.fadeUp(shelfEmptyTv);
+        }
+        shelfView = viewKey;
 
         heroSlot.removeAllViews();
         episodeGrid.removeAllViews();
@@ -800,19 +831,24 @@ public final class StoryTheaterActivity extends Activity implements StoryStore.L
 
     private boolean bindCoverImage(StoryStore.EpisodeData ep, ImageView iv, int targetW) {
         File localCover = new File(storyStore.bundleDirFor(ep.id), "panel_01.webp");
+        final boolean[] immediate = {true}; // memory-cache hits call back synchronously: no fade
+        StoryStore.BitmapCallback show = bmp -> {
+            if (isFinishing() || bmp == null) return;
+            iv.setImageBitmap(bmp);
+            if (!immediate[0]) {
+                iv.setImageAlpha(0);
+                ObjectAnimator.ofInt(iv, "imageAlpha", 0, 255).setDuration(240).start();
+            }
+        };
         if (localCover.isFile()) {
-            storyStore.loadLocalBitmapAsync(localCover, targetW, bmp -> {
-                if (!isFinishing() && bmp != null) iv.setImageBitmap(bmp);
-            });
-            return true;
+            storyStore.loadLocalBitmapAsync(localCover, targetW, show);
+        } else if (!TextUtils.isEmpty(ep.coverUrl)) {
+            storyStore.loadRemoteImageAsync(ep.coverUrl, targetW, show);
+        } else {
+            return false;
         }
-        if (!TextUtils.isEmpty(ep.coverUrl)) {
-            storyStore.loadRemoteImageAsync(ep.coverUrl, targetW, bmp -> {
-                if (!isFinishing() && bmp != null) iv.setImageBitmap(bmp);
-            });
-            return true;
-        }
-        return false;
+        immediate[0] = false;
+        return true;
     }
 
     private void onClearCacheClicked() {

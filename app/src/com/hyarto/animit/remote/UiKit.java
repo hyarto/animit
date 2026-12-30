@@ -104,9 +104,13 @@ final class UiKit {
 
     /** Pops a heart in the middle of host, then lets it drift up and fade. */
     void heartBurst(FrameLayout host, float sp) {
+        heartBurst(host, 0x2665, sp, ACCENT);
+    }
+
+    void heartBurst(FrameLayout host, int glyph, float sp, int color) {
         View old = host.findViewWithTag("heartBurst");
         if (old != null) host.removeView(old);
-        TextView pop = tv("\u2665", sp, ACCENT);
+        TextView pop = tv(String.valueOf((char) glyph), sp, color);
         pop.setTag("heartBurst");
         pop.setShadowLayer(dp(10), 0, dp(2), 0x66000000);
         host.addView(pop, new FrameLayout.LayoutParams(

@@ -1,6 +1,8 @@
 package com.hyarto.animit.remote;
 
 import android.app.Activity;
+import android.transition.ChangeBounds;
+import android.transition.TransitionManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -86,6 +88,8 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
     private float touchDownX, touchDownY;
     private long touchDownTs;
     private boolean touchMoved;
+    private int panelDir = 0;          // direction of the last page turn: -1, 0 or +1
+    private int lastSegIdx = -1;
 
     private final Runnable livePollTick = new Runnable() {
         @Override public void run() {
@@ -477,6 +481,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         storyStore.toggleStar(currentEp, next);
         currentEp.starred = next;
         renderStarUi(next);
+        if (next) uiKit.heartBurst(root, 0x2605, 88, GOLD);
         Toast.makeText(this, next ? "★ 已收藏珍藏 · 本地缓存将永久保留" : "已取消收藏", Toast.LENGTH_SHORT).show();
     }
 
@@ -506,6 +511,23 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                 float mdx = Math.abs(ev.getX() - touchDownX);
                 float mdy = Math.abs(ev.getY() - touchDownY);
                 if (mdx > uiKit.dp(12) || mdy > uiKit.dp(12)) touchMoved = true;
+                if (touchMoved) {
+                    float fx = ev.getX() - touchDownX, fy = ev.getY() - touchDownY;
+                    readerImage.animate().cancel();
+                    readerImage.setAlpha(1f);
+                    if (fy > Math.abs(fx)) { // pulling down to leave
+                        float k = 1f - Math.min(1f, fy / uiKit.dp(500)) * 0.18f;
+                        readerImage.setTranslationX(0f);
+                        readerImage.setTranslationY(fy * 0.55f);
+                        readerImage.setScaleX(k);
+                        readerImage.setScaleY(k);
+                    } else {
+                        readerImage.setTranslationX(fx * 0.35f);
+                        readerImage.setTranslationY(0f);
+                        readerImage.setScaleX(1f);
+                        readerImage.setScaleY(1f);
+                    }
+                }
                 return true;
             case MotionEvent.ACTION_UP:
                 float dx = ev.getX() - touchDownX;
@@ -520,9 +542,11 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                         return true;
                     }
                     if (Math.abs(dx) > swipeX && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+                        settleImage();
                         stepPanel(dx < 0 ? 1 : -1);
                         return true;
                     }
+                    settleImage();
                 }
                 if (dt < 380) {
                     int w = Math.max(1, root.getWidth());
@@ -531,6 +555,9 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                     else if (frac > 0.75f) stepPanel(1);
                     else setCleanView(!cleanView);
                 }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                settleImage();
                 return true;
             default:
                 return false;
@@ -543,19 +570,53 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         topHud.animate().cancel();
         bottomDock.animate().cancel();
         if (clean) {
-            topHud.animate().alpha(0f).setDuration(170).withEndAction(() -> {
-                if (cleanView) topHud.setVisibility(View.GONE);
-            }).start();
-            bottomDock.animate().alpha(0f).setDuration(170).withEndAction(() -> {
-                if (cleanView) bottomDock.setVisibility(View.GONE);
-            }).start();
+            topHud.animate().alpha(0f).translationY(-uiKit.dp(24)).setDuration(200).setInterpolator(UiKit.EASE_IN)
+                    .withEndAction(() -> {
+                        if (cleanView) topHud.setVisibility(View.GONE);
+                    }).start();
+            bottomDock.animate().alpha(0f).translationY(uiKit.dp(36)).setDuration(200).setInterpolator(UiKit.EASE_IN)
+                    .withEndAction(() -> {
+                        if (cleanView) bottomDock.setVisibility(View.GONE);
+                    }).start();
         } else {
             topHud.setVisibility(View.VISIBLE);
-            topHud.animate().alpha(1f).setDuration(170).start();
+            topHud.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(UiKit.EASE_OUT).start();
             bottomDock.setVisibility(View.VISIBLE);
-            bottomDock.animate().alpha(1f).setDuration(170).start();
+            bottomDock.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(UiKit.EASE_OUT).start();
         }
         cleanHintTv.setVisibility(clean ? View.VISIBLE : View.GONE);
+    }
+
+    /** Story-style progress segments; the current one fills in when the panel changes. */
+    private void renderSegments(int total) {
+        if (segBarRow.getChildCount() != total) {
+            segBarRow.removeAllViews();
+            lastSegIdx = -1;
+            for (int i = 0; i < total; i++) {
+                FrameLayout track = new FrameLayout(this);
+                track.setBackground(uiKit.rounded(0x38ffffff, 2));
+                track.addView(new View(this), new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
+                if (i + 1 < total) slp.rightMargin = uiKit.dp(4);
+                segBarRow.addView(track, slp);
+            }
+        }
+        if (lastSegIdx == currentPanelIdx) return;
+        lastSegIdx = currentPanelIdx;
+        for (int i = 0; i < total; i++) {
+            View fill = ((FrameLayout) segBarRow.getChildAt(i)).getChildAt(0);
+            fill.animate().cancel();
+            fill.setBackground(uiKit.rounded(i < currentPanelIdx ? GOLD : Color.WHITE, 2));
+            fill.setPivotX(0f);
+            if (i == currentPanelIdx) {
+                fill.setScaleX(0f);
+                fill.animate().scaleX(1f).setDuration(380).setInterpolator(UiKit.EASE_OUT).start();
+            } else {
+                fill.setScaleX(i < currentPanelIdx ? 1f : 0f);
+            }
+        }
     }
 
     private void stepPanel(int delta) {
@@ -566,8 +627,20 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
             return;
         }
         currentPanelIdx = next;
+        panelDir = delta;
         haptics.pageFlip();
+        // Let the subtitle card grow / shrink smoothly, then bring the new lines in.
+        ChangeBounds resize = new ChangeBounds();
+        resize.setDuration(220);
+        resize.setInterpolator(UiKit.EASE_OUT);
+        TransitionManager.beginDelayedTransition(root, resize);
         renderCurrentPanel(true);
+        for (View line : new View[]{dialogueTv, speechTv, takeawayBox, finaleBar}) {
+            line.animate().cancel();
+            line.setAlpha(0f);
+            line.setTranslationX(delta * uiKit.dp(14));
+            line.animate().alpha(1f).translationX(0f).setDuration(260).setInterpolator(UiKit.EASE_OUT).start();
+        }
     }
 
     private void renderCurrentPanel(boolean animate) {
@@ -580,17 +653,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
         readerAudioBtn.setText(storyStore.isAudioAutoPlay() ? "🔊" : "🔇");
         renderStarUi(starred);
 
-        int total = Math.max(ep.panels.size(), ep.panelCount);
-        segBarRow.removeAllViews();
-        for (int i = 0; i < total; i++) {
-            View seg = new View(this);
-            int c = (i < currentPanelIdx) ? GOLD : (i == currentPanelIdx ? Color.WHITE : 0x38ffffff);
-            seg.setBackground(uiKit.rounded(c, 2));
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1);
-            if (i + 1 < total) slp.rightMargin = uiKit.dp(4);
-            segBarRow.addView(seg, slp);
-        }
+        renderSegments(Math.max(ep.panels.size(), ep.panelCount));
 
         if (ep.panels.isEmpty()) {
             readerMetaTv.setText(ep.isActive()
@@ -666,6 +729,8 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                         if (bmp != null) {
                             readerImagePlaceholder.setVisibility(View.GONE);
                             showReaderBitmap(bmp, true);
+                        } else {
+                            currentReaderImageKey = ""; // allow a retry on the next render
                         }
                     });
                 }
@@ -687,6 +752,7 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
                             readerImagePlaceholder.setVisibility(View.GONE);
                             showReaderBitmap(bmp, true);
                         } else {
+                            currentReaderImageKey = "";
                             readerImagePlaceholder.setText("画面加载失败，请检查局域网连接");
                         }
                     });
@@ -713,17 +779,23 @@ public final class StoryReaderActivity extends Activity implements StoryStore.Li
     private void showReaderBitmap(Bitmap bmp, boolean animate) {
         readerImage.animate().cancel();
         readerImage.setImageBitmap(bmp);
+        readerImage.setScaleX(1f);
+        readerImage.setScaleY(1f);
+        readerImage.setTranslationY(0f);
         if (animate) {
-            readerImage.setAlpha(0.58f);
-            readerImage.setScaleX(0.985f);
-            readerImage.setScaleY(0.985f);
-            readerImage.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(210).setInterpolator(UiKit.EASE_OUT).start();
+            readerImage.setAlpha(0.25f);
+            readerImage.setTranslationX(panelDir * uiKit.dp(36));
+            readerImage.animate().alpha(1f).translationX(0f)
+                    .setDuration(280).setInterpolator(UiKit.EASE_OUT).start();
         } else {
             readerImage.setAlpha(1f);
-            readerImage.setScaleX(1f);
-            readerImage.setScaleY(1f);
+            readerImage.setTranslationX(0f);
         }
+    }
+
+    private void settleImage() {
+        readerImage.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(240).setInterpolator(UiKit.EASE_OUT).start();
     }
 
     // --------------------------------------------------------- Audio

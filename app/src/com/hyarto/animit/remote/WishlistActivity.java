@@ -116,6 +116,7 @@ public final class WishlistActivity extends Activity {
     private final TextView[] statusPills = new TextView[3];
     private LinearLayout listContainer;
     private TextView emptyTv;
+    private String shownViewKey;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -158,7 +159,7 @@ public final class WishlistActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(0, uiKit.dp(4), 0, uiKit.dp(14));
 
-        TextView backBtn = glassBtn("←", CARD_GLASS2, UiKit.TEXT, this::finish);
+        TextView backBtn = glassBtn("‹", CARD_GLASS2, UiKit.TEXT, this::finish);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.rightMargin = uiKit.dp(10);
@@ -192,6 +193,7 @@ public final class WishlistActivity extends Activity {
         // Series Filter Row
         HorizontalScrollView sfScroll = new HorizontalScrollView(this);
         sfScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(sfScroll);
         filterSeriesRow = new LinearLayout(this);
         filterSeriesRow.setOrientation(LinearLayout.HORIZONTAL);
         sfScroll.addView(filterSeriesRow);
@@ -223,6 +225,7 @@ public final class WishlistActivity extends Activity {
         // Wish Cards Container
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
+        listContainer.setLayoutAnimation(uiKit.staggerIn());
         col.addView(listContainer);
 
         emptyTv = uiKit.tv("", 13f, UiKit.MUTED);
@@ -247,6 +250,7 @@ public final class WishlistActivity extends Activity {
 
         HorizontalScrollView tsScroll = new HorizontalScrollView(this);
         tsScroll.setHorizontalScrollBarEnabled(false);
+        uiKit.fadeEdges(tsScroll);
         targetSeriesRow = new LinearLayout(this);
         targetSeriesRow.setOrientation(LinearLayout.HORIZONTAL);
         tsScroll.addView(targetSeriesRow);
@@ -549,6 +553,11 @@ public final class WishlistActivity extends Activity {
             shown.add(w);
         }
 
+        String viewKey = filterSeriesId + "/" + filterStatus;
+        if (!viewKey.equals(shownViewKey) && !shown.isEmpty()) {
+            if (shownViewKey != null) uiKit.fadeUp(listContainer);
+            shownViewKey = viewKey;
+        }
         listContainer.removeAllViews();
         if (shown.isEmpty()) {
             emptyTv.setVisibility(View.VISIBLE);
@@ -637,6 +646,7 @@ public final class WishlistActivity extends Activity {
             card.addView(vibeTv);
         }
 
+        uiKit.pressable(card);
         card.setOnClickListener(v -> {
             haptics.tick(v);
             if (isDone && !TextUtils.isEmpty(w.episodeId)) {
